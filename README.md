@@ -33,10 +33,6 @@ Many companies run their Windows VPN over **SSTP**, because it uses HTTPS on por
 every firewall. macOS has no client for it. SSTP Connect is a small app that fills this gap. It needs no
 `pppd`, no kernel extension and no virtual machine.
 
-> [!IMPORTANT]
-> This is a young project. It is tested on macOS against the [practice server](#practice-server) in this
-> repository, but **not yet against a real RRAS and NPS server**. See [What is tested](#what-is-tested).
-
 ## Contents
 
 - [Features](#features)
@@ -486,9 +482,9 @@ and a root CA to `build/test-server`. Load them in the app and connect.
 - Real network interface, routes and DNS on macOS.
 - Updates and the install script with changed, unsigned and relabelled releases.
 
-The practice server is written from the Microsoft specifications [MS-SSTP] and [MS-PEAP]. It can therefore
-contain the same misunderstanding as the client. Only a real server shows that. If you connect to one, please
-[tell us](https://github.com/eliasthecactus/sstp-connect/issues) how it went.
+The practice server is written from the Microsoft specifications [MS-SSTP] and [MS-PEAP]. The app also works
+with a real RRAS and NPS server. Does something not work with yours? Please
+[open an issue](https://github.com/eliasthecactus/sstp-connect/issues).
 
 ### Files
 

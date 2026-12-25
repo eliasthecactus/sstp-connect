@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -33,7 +34,7 @@ func newLab(t testing.TB, method string, change func(*lab)) *lab {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.cert)
 	l := &lab{ca: ca, testServer: &testServer{method: method, user: testUser, pass: testPass, nps: ca.server(t, "nps1.corp.test"), clientCA: pool, npsStyle: true}}
-	l.cfg = Config{Method: method, CA: ca.pem(), ServerNames: []string{"nps1.corp.test"}, Routes: []string{"198.18.0.0/16"}, DNSSuffixes: []string{"corp.test"}}
+	l.cfg = Config{Method: method, CA: ca.pem(), ServerNames: []string{"nps1.corp.test"}, Routes: []string{"198.18.0.0/16"}, DNSSuffixes: []string{"corp.test", "lab.corp.test"}, DNSRules: []DNSRule{{".Lab.corp.test", []string{"198.18.0.54"}}}}
 	if method == MethodPEAPMSCHAP {
 		l.cfg.Username, l.cfg.Password = testUser, testPass
 	} else {
@@ -185,7 +186,8 @@ func TestLogin(t *testing.T) {
 					t.Fatalf("%+v", s)
 				}
 				n := <-c.nets
-				if n.MTU != 1400 || n.Peer != netip.MustParseAddr("198.18.0.1") || n.Server != netip.MustParseAddr("127.0.0.1") || !slices.Equal(n.Routes, []string{"198.18.0.0/16"}) {
+				if n.MTU != 1400 || n.Peer != netip.MustParseAddr("198.18.0.1") || n.Server != netip.MustParseAddr("127.0.0.1") || !slices.Equal(n.Routes, []string{"198.18.0.0/16"}) ||
+					fmt.Sprint(n.Resolvers) != "[{corp.test [198.18.0.53]} {lab.corp.test [198.18.0.54]}]" {
 					t.Fatalf("%+v", n)
 				}
 				f := <-c.tuns

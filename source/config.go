@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -18,22 +19,29 @@ const (
 	MethodPEAPMSCHAP = "peap-mschapv2"
 )
 
+// DNSRule sends the names of one domain to their own DNS servers, like a rule in the NRPT of Windows.
+type DNSRule struct {
+	Domain  string   `json:"domain"`
+	Servers []string `json:"servers"`
+}
+
 type Config struct {
-	Server          string   `json:"server"`
-	Method          string   `json:"method"`
-	Username        string   `json:"username"`
-	ServerNames     []string `json:"serverNames"`
-	RootThumbprints []string `json:"rootThumbprints"`
-	Routes          []string `json:"routes"`
-	Exclude         []string `json:"exclude"`
-	FullTunnel      bool     `json:"fullTunnel"`
-	ClassRoute      bool     `json:"classRoute"`
-	DNSServers      []string `json:"dnsServers"`
-	DNSSuffixes     []string `json:"dnsSuffixes"`
-	Identity        string   `json:"identity"` // fingerprint of the certificate in the Keychain, only used by the app
-	SavePassword    bool     `json:"savePassword"`
-	CA              []byte   `json:"ca"`
-	CAName          string   `json:"caName"`
+	Server          string    `json:"server"`
+	Method          string    `json:"method"`
+	Username        string    `json:"username"`
+	ServerNames     []string  `json:"serverNames"`
+	RootThumbprints []string  `json:"rootThumbprints"`
+	Routes          []string  `json:"routes"`
+	Exclude         []string  `json:"exclude"`
+	FullTunnel      bool      `json:"fullTunnel"`
+	ClassRoute      bool      `json:"classRoute"`
+	DNSServers      []string  `json:"dnsServers"`
+	DNSSuffixes     []string  `json:"dnsSuffixes"`
+	DNSRules        []DNSRule `json:"dnsRules"` // domains with other servers than DNSServers
+	Identity        string    `json:"identity"` // fingerprint of the certificate in the Keychain, only used by the app
+	SavePassword    bool      `json:"savePassword"`
+	CA              []byte    `json:"ca"`
+	CAName          string    `json:"caName"`
 
 	// Never saved to disk. The certificate is either a .p12 file (command line) or a chain
 	// whose private key stays in the Keychain (app).
@@ -55,6 +63,18 @@ func clean(in []string, f func(string) string) []string {
 		}
 	}
 	return out
+}
+
+// addRule adds servers for a domain. Profiles often have two rules for one domain, with and without
+// a dot in front.
+func addRule(rules []DNSRule, domain string, servers []string) []DNSRule {
+	for i := range rules {
+		if rules[i].Domain == domain {
+			rules[i].Servers = clean(append(rules[i].Servers, servers...), strings.TrimSpace)
+			return rules
+		}
+	}
+	return append(rules, DNSRule{domain, clean(servers, strings.TrimSpace)})
 }
 
 // normalize validates everything that later reaches commands or file names.
@@ -80,17 +100,38 @@ func (c *Config) normalize() error {
 		}
 	}
 	c.DNSSuffixes = clean(c.DNSSuffixes, lower)
-	for _, s := range c.DNSSuffixes {
+	c.DNSServers = clean(c.DNSServers, same)
+	rules := []DNSRule{}
+	for _, r := range c.DNSRules {
+		d, servers := lower(strings.TrimSpace(r.Domain)), clean(r.Servers, same)
+		switch {
+		case d == "" && len(servers) == 0: // an empty line in the window
+			continue
+		case d == "":
+			return fmt.Errorf("enter the domain for the DNS server %s", servers[0])
+		case len(servers) == 0:
+			return fmt.Errorf("enter a DNS server for the domain %s", d)
+		}
+		rules = addRule(rules, d, servers)
+	}
+	c.DNSRules = rules
+	domains, servers := slices.Clone(c.DNSSuffixes), slices.Clone(c.DNSServers)
+	for _, r := range rules {
+		domains, servers = append(domains, r.Domain), append(servers, r.Servers...)
+	}
+	for _, s := range domains {
 		if !domainRe.MatchString(s) {
 			return fmt.Errorf("%q is not a valid domain", s)
 		}
 	}
-	c.DNSServers = clean(c.DNSServers, same)
-	for _, s := range c.DNSServers {
+	for _, s := range servers {
 		if a, err := netip.ParseAddr(s); err != nil || !a.Is4() {
 			return fmt.Errorf("%q is not a valid IPv4 DNS server", s)
 		}
 	}
+	c.DNSSuffixes = slices.DeleteFunc(c.DNSSuffixes, func(s string) bool { // its own rule wins
+		return slices.ContainsFunc(rules, func(r DNSRule) bool { return r.Domain == s })
+	})
 	for _, l := range []*[]string{&c.Routes, &c.Exclude} {
 		*l = clean(*l, same)
 		for i, r := range *l {
@@ -211,7 +252,7 @@ func importXML(b []byte, c *Config) (notes []string, err error) {
 		}
 		c.FullTunnel = strings.EqualFold(root.get("RoutingPolicyType"), "ForceTunnel")
 		c.ClassRoute = !strings.EqualFold(root.get("DisableClassBasedDefaultRoute"), "true")
-		c.Routes, c.Exclude, c.DNSSuffixes, c.DNSServers = nil, nil, nil, nil
+		c.Routes, c.Exclude, c.DNSSuffixes, c.DNSServers, c.DNSRules = nil, nil, nil, nil, nil
 		for _, r := range root.all("Route") {
 			addr := r.get("Address")
 			if strings.Contains(addr, ":") {
@@ -226,6 +267,7 @@ func importXML(b []byte, c *Config) (notes []string, err error) {
 			}
 		}
 		c.DNSSuffixes = append(c.DNSSuffixes, split(root.get("DnsSuffix"))...)
+		var rules []DNSRule
 		for _, d := range root.all("DomainNameInformation") {
 			var srv []string
 			v6 := false
@@ -241,10 +283,35 @@ func importXML(b []byte, c *Config) (notes []string, err error) {
 				notes = append(notes, "DNS exception for "+d.get("DomainName")+" was skipped.")
 				continue
 			}
-			if dn := strings.Trim(d.get("DomainName"), "."); dn != "" {
-				c.DNSSuffixes = append(c.DNSSuffixes, dn)
+			if dn := strings.ToLower(strings.Trim(strings.TrimSpace(d.get("DomainName")), ".")); dn != "" {
+				rules = addRule(rules, dn, srv)
+			} else {
+				c.DNSServers = clean(append(c.DNSServers, srv...), strings.TrimSpace)
+				notes = append(notes, "The DNS rule for all names is only used for the internal domains.")
 			}
-			c.DNSServers = append(c.DNSServers, srv...)
+		}
+		// Usually all domains have the same servers. Only the others need a rule of their own.
+		if c.DNSServers == nil {
+			same := true
+			var first []string
+			for _, r := range rules {
+				if len(r.Servers) > 0 {
+					if first == nil {
+						first = r.Servers
+					}
+					same = same && slices.Equal(r.Servers, first)
+				}
+			}
+			if same {
+				c.DNSServers = first
+			}
+		}
+		for _, r := range rules {
+			if len(r.Servers) == 0 || slices.Equal(r.Servers, c.DNSServers) {
+				c.DNSSuffixes = append(c.DNSSuffixes, r.Domain)
+			} else {
+				c.DNSRules = append(c.DNSRules, r)
+			}
 		}
 	}
 	eaps := root.all("EapHostConfig")

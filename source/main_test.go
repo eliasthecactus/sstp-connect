@@ -33,7 +33,7 @@ func TestImport(t *testing.T) {
 			t.Fatal(name, err)
 		}
 		j, _ := json.Marshal(c)
-		want := `{"server":"vpn1.corp.test","method":"peap-tls","username":"","serverNames":["nps1.corp.test","nps2.corp.test"],"rootThumbprints":["00112233445566778899aabbccddeeff00112233"],"routes":["10.0.0.0/8"],"exclude":["10.9.9.9/32"],"fullTunnel":false,"classRoute":false,"dnsServers":["10.0.0.53","10.0.0.54"],"dnsSuffixes":["corp.test"],"identity":"","savePassword":false,"ca":null,"caName":""}`
+		want := `{"server":"vpn1.corp.test","method":"peap-tls","username":"","serverNames":["nps1.corp.test","nps2.corp.test"],"rootThumbprints":["00112233445566778899aabbccddeeff00112233"],"routes":["10.0.0.0/8"],"exclude":["10.9.9.9/32"],"fullTunnel":false,"classRoute":false,"dnsServers":["10.0.0.53","10.0.0.54"],"dnsSuffixes":["corp.test"],"dnsRules":[],"identity":"","savePassword":false,"ca":null,"caName":""}`
 		if string(j) != want {
 			t.Fatalf("%s\n%s", name, j)
 		}
@@ -54,12 +54,44 @@ func TestImport(t *testing.T) {
 	}
 }
 
+// Rules for domains with other DNS servers, like in the NRPT of Windows.
+func TestImportDNSRules(t *testing.T) {
+	rule := func(domain, servers string) string {
+		return "<DomainNameInformation><DomainName>" + domain + "</DomainName><DnsServers>" + servers + "</DnsServers></DomainNameInformation>"
+	}
+	head, _, _ := strings.Cut(strings.Replace(profile, "INNER", "13", 1), "<DomainNameInformation>")
+	for name, x := range map[string]struct {
+		rules, suffixes, servers, own string
+		notes                         int
+	}{
+		"same servers":  {rule(".corp.test", "10.0.0.53") + rule(".lab.test", "10.0.0.53"), "corp.test lab.test", "10.0.0.53", "", 0},
+		"other servers": {rule(".corp.test", "10.0.0.53") + rule(".Lab.corp.test", "10.9.0.53, 10.9.0.54"), "", "", "corp.test=10.0.0.53 lab.corp.test=10.9.0.53,10.9.0.54", 0},
+		"twice":         {rule(".corp.test", "10.0.0.53") + rule("corp.test", "10.0.0.53") + rule("lab.test", "10.9.0.53"), "", "", "corp.test=10.0.0.53 lab.test=10.9.0.53", 0},
+		"all names":     {rule(".", "10.0.0.53") + rule(".lab.test", "10.9.0.53"), "corp.test", "10.0.0.53", "lab.test=10.9.0.53", 1},
+		"exception":     {rule(".corp.test", "10.0.0.53") + rule("vpn.corp.test", ""), "corp.test", "10.0.0.53", "", 1},
+	} {
+		c := Config{DNSRules: []DNSRule{{"old.test", []string{"10.1.1.1"}}}}
+		notes, err := importXML([]byte(head+x.rules+"</VPNProfile>"), &c)
+		var own []string
+		for _, r := range c.DNSRules {
+			own = append(own, r.Domain+"="+strings.Join(r.Servers, ","))
+		}
+		if err != nil || len(notes) != x.notes || strings.Join(c.DNSSuffixes, " ") != x.suffixes || strings.Join(c.DNSServers, " ") != x.servers || strings.Join(own, " ") != x.own {
+			t.Errorf("%s: %v %v\nsuffixes %v, servers %v, rules %v", name, err, notes, c.DNSSuffixes, c.DNSServers, own)
+		}
+	}
+}
+
 func TestRejectsUnsafeInput(t *testing.T) {
 	for _, f := range []func(*Config){
 		func(c *Config) { c.DNSSuffixes = []string{"../../etc/x"} },
 		func(c *Config) { c.Routes = []string{"-foo"} },
 		func(c *Config) { c.DNSServers = []string{"1.1.1.1\nx"} },
 		func(c *Config) { c.Server = "a b" },
+		func(c *Config) { c.DNSRules = []DNSRule{{"../../etc/x", []string{"10.0.0.1"}}} },
+		func(c *Config) { c.DNSRules = []DNSRule{{"a.test", []string{"1.1.1.1\nx"}}} },
+		func(c *Config) { c.DNSRules = []DNSRule{{"a.test", nil}} },
+		func(c *Config) { c.DNSRules = []DNSRule{{"", []string{"10.0.0.1"}}} },
 	} {
 		c := Config{Server: "a.b", Method: MethodTLS}
 		f(&c)

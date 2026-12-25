@@ -200,6 +200,13 @@ func (s *session) maybeUp() error {
 			}
 		}
 	}
+	var resolvers []DNSRule
+	if len(dns) > 0 {
+		for _, d := range s.cfg.DNSSuffixes {
+			resolvers = append(resolvers, DNSRule{d, dns})
+		}
+	}
+	resolvers = append(resolvers, s.cfg.DNSRules...)
 	tun, name, err := newTun()
 	if err != nil {
 		return fatalf("cannot create the network interface: %v", err)
@@ -207,7 +214,7 @@ func (s *session) maybeUp() error {
 	s.tun = tun
 	srv, _ := netip.ParseAddrPort(s.conn.c.RemoteAddr().String())
 	s.undo, err = setupNet(netSettings{Name: name, IP: ip, Peer: s.peerIP, MTU: s.mtu, Server: srv.Addr(),
-		Routes: planRoutes(s.cfg, ip), Exclude: s.cfg.Exclude, DNS: dns, Suffixes: s.cfg.DNSSuffixes}, s.log)
+		Routes: planRoutes(s.cfg, ip), Exclude: s.cfg.Exclude, Resolvers: resolvers}, s.log)
 	if err != nil {
 		return fatalf("cannot configure the network: %v", err)
 	}
@@ -506,14 +513,13 @@ var (
 )
 
 type netSettings struct {
-	Name     string
-	IP, Peer netip.Addr
-	MTU      int
-	Server   netip.Addr
-	Routes   []string
-	Exclude  []string
-	DNS      []string
-	Suffixes []string
+	Name      string
+	IP, Peer  netip.Addr
+	MTU       int
+	Server    netip.Addr
+	Routes    []string
+	Exclude   []string
+	Resolvers []DNSRule
 }
 
 func covers(routes []string, a netip.Addr) bool {

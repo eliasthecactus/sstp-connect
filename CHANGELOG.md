@@ -1,13 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (26.12.2026)
 
 ### Added
 
+- Domains can have their own DNS servers, like with the NRPT rules of Windows.
 - SSTP Connect is now available under the MIT license.
 
 ### Fixed
 
+- If the DNS rules in a profile had different servers, all domains got all of them. Now every domain keeps
+  its own.
 - Two error messages named fields that have another name in the new app.
 
 ## 0.3.0 (26.12.2026)

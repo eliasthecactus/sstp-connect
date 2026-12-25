@@ -44,7 +44,6 @@ func TestMac(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs administrator rights, use: make test-root")
 	}
-	resolver := filepath.Join(resolverDir, testDomain)
 	before := routeInterface("198.18.0.1")
 	stale := filepath.Join(resolverDir, "stale."+testDomain) // left behind by a crash
 	os.MkdirAll(resolverDir, 0o755)
@@ -52,6 +51,7 @@ func TestMac(t *testing.T) {
 
 	l := newLab(t, MethodPEAPTLS, func(l *lab) {
 		l.cfg.DNSSuffixes = []string{testDomain}
+		l.cfg.DNSRules = []DNSRule{{"special." + testDomain, []string{"198.18.0.54"}}}
 		l.cfg.Exclude = []string{"198.18.255.0/24"}
 	})
 	realNet = true
@@ -80,6 +80,9 @@ func TestMac(t *testing.T) {
 	if s := out("/usr/bin/dscacheutil", "-q", "host", "-a", "name", "intranet."+testDomain); !strings.Contains(s, "198.18.0.1") {
 		t.Errorf("DNS through the VPN: %q", s)
 	}
+	if s := out("/usr/bin/dscacheutil", "-q", "host", "-a", "name", "server.special."+testDomain); !strings.Contains(s, "198.18.0.2") {
+		t.Errorf("DNS rule for one domain: %q", s)
+	}
 	if _, err := os.Stat(stale); err == nil {
 		t.Error("old DNS file was not removed")
 		os.Remove(stale)
@@ -105,8 +108,8 @@ func TestMac(t *testing.T) {
 	if s := out("/sbin/ifconfig", ifc); !strings.Contains(s, "does not exist") {
 		t.Error("interface left behind: ", s)
 	}
-	if _, err := os.Stat(resolver); err == nil {
-		t.Error("DNS file left behind")
+	if files, _ := filepath.Glob(filepath.Join(resolverDir, "*"+testDomain)); len(files) > 0 {
+		t.Error("DNS files left behind:", files)
 	}
 	if p := l.problems(); p != "" {
 		t.Error("server: ", p)

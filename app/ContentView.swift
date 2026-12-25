@@ -199,9 +199,48 @@ private struct NetworkTab: View {
                 ListField("Internal domains", $model.config.dnsSuffixes, "corp.example.com")
                 ListField("DNS servers", $model.config.dnsServers, "from the VPN server")
             }
+            Section {
+                ForEach(model.config.dnsRules ?? []) { DNSRuleRow(rule: $0) }
+                Button("Add Domain") { model.config.dnsRules = (model.config.dnsRules ?? []) + [DNSRule()] }
+            } header: {
+                Text("Domains with other DNS servers")
+            } footer: {
+                Text("Like the rules in the NRPT of Windows. If several domains fit a name, the longest one counts.")
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .formStyle(.grouped)
         .disabled(model.busy)
+    }
+}
+
+private struct DNSRuleRow: View {
+    @EnvironmentObject private var model: Model
+    let rule: DNSRule
+
+    var body: some View {
+        HStack {
+            TextField("Domain", text: change(\.domain), prompt: Text("lab.example.com"))
+            Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("DNS servers", text: Binding(
+                get: { (rule.servers ?? []).joined(separator: ",") },
+                set: { change(\.servers).wrappedValue = $0.isEmpty ? [] : $0.components(separatedBy: ",") }
+            ), prompt: Text("10.0.0.53"))
+            Button { model.config.dnsRules?.removeAll { $0.id == rule.id } } label: {
+                Image(systemName: "minus.circle").accessibilityLabel("Remove \(rule.domain)")
+            }
+            .buttonStyle(.borderless)
+        }
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+    }
+
+    /// Finds the rule again by its id, because the list can change while a field is open.
+    private func change<T>(_ key: WritableKeyPath<DNSRule, T>) -> Binding<T> {
+        Binding(get: { rule[keyPath: key] }, set: { new in
+            guard let i = model.config.dnsRules?.firstIndex(where: { $0.id == rule.id }) else { return }
+            model.config.dnsRules?[i][keyPath: key] = new
+        })
     }
 }
 

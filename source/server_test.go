@@ -640,7 +640,8 @@ func reflect(p []byte) []byte {
 	return p
 }
 
-// dnsAnswer answers every question for an IPv4 address with 198.18.0.1.
+// dnsAnswer answers every question for an IPv4 address with 198.18.0.1. The DNS server 198.18.0.54
+// says 198.18.0.2, to see which one was asked.
 func dnsAnswer(p []byte, hl int) []byte {
 	q := p[hl+8:]
 	end := 12
@@ -654,6 +655,9 @@ func dnsAnswer(p []byte, hl int) []byte {
 	if be16(q[end-4:]) == 1 {
 		a[7] = 1
 		a = append(a, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 198, 18, 0, 1)
+		if p[15] == 54 {
+			a[len(a)-1] = 2
+		}
 	}
 	p = append(p[:hl+8], a...)
 	binary.BigEndian.PutUint16(p[2:], uint16(len(p)))

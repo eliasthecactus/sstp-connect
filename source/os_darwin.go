@@ -150,28 +150,28 @@ func configure(n netSettings, log func(string, ...any)) (undo func(), err error)
 		undos = append(undos, func() { sh("/sbin/route", "-n", "delete", "-net", r, "-interface", n.Name) })
 		log("Route %s", r)
 	}
-	if len(n.DNS) == 0 || len(n.Suffixes) == 0 {
+	if len(n.Resolvers) == 0 {
 		log("No DNS settings applied (no server or domain known)")
 		return undo, nil
 	}
 	if err := os.MkdirAll(resolverDir, 0o755); err != nil {
 		return undo, err
 	}
-	for _, s := range n.Suffixes {
-		f := filepath.Join(resolverDir, s)
+	for _, r := range n.Resolvers { // macOS uses the longest domain that fits a name
+		f := filepath.Join(resolverDir, r.Domain)
 		if _, err := os.Lstat(f); err == nil {
 			log("%s already exists and was left alone", f)
 			continue
 		}
 		body := marker + "\n"
-		for _, d := range n.DNS {
+		for _, d := range r.Servers {
 			body += "nameserver " + d + "\n"
 		}
 		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
 			return undo, err
 		}
 		undos = append(undos, func() { os.Remove(f); flushDNS() })
-		log("DNS for %s via %s", s, strings.Join(n.DNS, ", "))
+		log("DNS for %s via %s", r.Domain, strings.Join(r.Servers, ", "))
 	}
 	flushDNS()
 	return undo, nil

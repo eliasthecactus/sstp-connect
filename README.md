@@ -60,7 +60,7 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 | **Reads your Intune profile** | Takes server, login type, routes and DNS from the ProfileXML of the user tunnel. You can also fill in everything by hand. |
 | **Three login types** | EAP-TLS, PEAP with EAP-TLS, and PEAP with MS-CHAPv2. |
 | **Keychain** | The private key of your certificate lives in the macOS Keychain and cannot be exported from there. |
-| **Routes and DNS** | Only company traffic goes through the VPN, or everything. Internal domains use the internal DNS servers. |
+| **Routes and DNS** | Only company traffic goes through the VPN, or everything. Internal domains use the internal DNS servers, and each domain can have its own, like with NRPT on Windows. |
 | **Reconnects** | Notices a lost connection and connects again by itself. |
 | **Cleans up** | Removes its routes and DNS settings when you disconnect or quit. |
 | **Menu bar** | Shows the state, connects and disconnects. The window can stay closed. |
@@ -113,10 +113,10 @@ install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
 <summary>Check the signature of a download yourself</summary>
 
 ```bash
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.3.0/SSTP-Connect-0.3.0.zip
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.3.0/SSTP-Connect-0.3.0.zip.sig
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.4.0/SSTP-Connect-0.4.0.zip
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.4.0/SSTP-Connect-0.4.0.zip.sig
 curl -fsSLO https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/source/update_key.pub
-openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.3.0.zip.sig SSTP-Connect-0.3.0.zip
+openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.4.0.zip.sig SSTP-Connect-0.4.0.zip
 ```
 
 The answer must be `Verified OK`.
@@ -257,9 +257,25 @@ new version, with all your settings.
 | Also the network of the assigned address | Adds the /8, /16 or /24 network that belongs to your VPN address, like Windows does | `DisableClassBasedDefaultRoute` (reversed) |
 | Not through the VPN | Exceptions from the routes above | `Route` with `ExclusionRoute` |
 | Internal domains | Names that the internal DNS servers answer, for example `corp.example.com` | `DomainNameInformation`, `DnsSuffix` |
-| DNS servers | Leave it empty to use the ones from the VPN server | `DnsServers` |
+| DNS servers | Servers for these domains. Leave it empty to use the ones from the VPN server | `DnsServers` |
+| Domains with other DNS servers | A domain and its own DNS servers, see below | `DomainNameInformation` with different `DnsServers` |
 
 Fields for several values take one per line. You can also separate them with a comma.
+
+### DNS servers per domain
+
+This works like the rules in the Name Resolution Policy Table (NRPT) of Windows. An example:
+
+| Entry | Names | Go to |
+| --- | --- | --- |
+| Internal domains: `corp.example.com` | `intranet.corp.example.com` | The DNS servers of the VPN |
+| Domains with other DNS servers: `lab.corp.example.com` with `10.9.0.53` | `server.lab.corp.example.com` | `10.9.0.53` |
+| No entry | `www.example.org` | The normal DNS servers of your Mac |
+
+- A domain includes all names below it. If several domains fit a name, the longest one counts.
+- If the rules in your Intune profile have different servers, the app creates these entries by itself.
+- The DNS servers must be in a network that goes through the VPN, or be reachable without it.
+- macOS asks the second server only if the first one does not answer, and uses at most three per domain.
 
 ## If it does not connect
 
@@ -333,6 +349,7 @@ The app talks to your VPN server and to GitHub, nobody else. GitHub sees your IP
 - No Always On, no trusted network detection and no device tunnel.
 - **While it reconnects, routes and DNS are removed, so traffic goes out over the normal network.** Do not rely
   on the app as a kill switch.
+- DNS exceptions, which are NRPT rules without a server, are skipped. The app tells you when it loads the profile.
 - With **Send all traffic through the VPN**, IPv6 traffic stays outside, and only the internal domains use the
   DNS servers of the VPN.
 - The login uses TLS 1.2. An NPS that accepts only TLS 1.3 does not work.
@@ -366,7 +383,8 @@ password that you type like this ends up in the history of your shell, so clear 
   "fullTunnel": false,
   "classRoute": false,
   "dnsServers": [],
-  "dnsSuffixes": ["corp.example.com"]
+  "dnsSuffixes": ["corp.example.com"],
+  "dnsRules": [{ "domain": "lab.corp.example.com", "servers": ["10.9.0.53"] }]
 }
 ```
 
@@ -513,7 +531,7 @@ contain the same misunderstanding as the client. Only a real server shows that. 
 2. Tag the commit and push it:
 
    ```bash
-   git tag v0.4.0 && git push origin main v0.4.0
+   git tag v1.2.3 && git push origin main v1.2.3
    ```
 
 [release.yml](.github/workflows/release.yml) then tests, builds, signs and publishes. It stops if the tag, the

@@ -1,5 +1,14 @@
 import Foundation
 
+/// Names of one domain that have their own DNS servers.
+struct DNSRule: Codable, Equatable, Identifiable {
+    var id = UUID() // only for the window
+    var domain = ""
+    var servers: [String]? = []
+
+    private enum CodingKeys: CodingKey { case domain, servers }
+}
+
 /// Settings of the connection, with the same names as in the agent.
 struct Config: Codable, Equatable {
     var server = ""
@@ -13,6 +22,7 @@ struct Config: Codable, Equatable {
     var classRoute = true
     var dnsServers: [String]? = []
     var dnsSuffixes: [String]? = []
+    var dnsRules: [DNSRule]? = []
     var identity = ""
     var savePassword = false
     var ca: Data?

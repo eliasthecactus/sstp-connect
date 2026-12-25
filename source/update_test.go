@@ -43,7 +43,10 @@ func fakeApp(t testing.TB, dir, version string) string {
 		t.Fatal(err)
 	}
 	os.WriteFile(app+"/Contents/Info.plist", bytes.ReplaceAll(b, []byte("VERSION"), []byte(version)), 0o644)
-	must(t, "/bin/cp", "/usr/bin/true", app+"/Contents/MacOS/sstpconnect")
+	for _, name := range []string{"sstpconnect", "SSTP Connect"} {
+		must(t, "/bin/cp", "/usr/bin/true", app+"/Contents/MacOS/"+name)
+		must(t, "/usr/bin/codesign", "--force", "--sign", "-", app+"/Contents/MacOS/"+name)
+	}
 	must(t, "/usr/bin/codesign", "--force", "--sign", "-", app)
 	return app
 }

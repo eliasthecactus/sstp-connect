@@ -30,14 +30,17 @@ type Config struct {
 	ClassRoute      bool     `json:"classRoute"`
 	DNSServers      []string `json:"dnsServers"`
 	DNSSuffixes     []string `json:"dnsSuffixes"`
-	P12             []byte   `json:"p12"`
-	P12Name         string   `json:"p12Name"`
+	Identity        string   `json:"identity"` // fingerprint of the certificate in the Keychain, only used by the app
+	SavePassword    bool     `json:"savePassword"`
 	CA              []byte   `json:"ca"`
 	CAName          string   `json:"caName"`
 
-	// Never saved to disk.
-	P12Password string `json:"p12Password,omitempty"`
-	Password    string `json:"password,omitempty"`
+	// Never saved to disk. The certificate is either a .p12 file (command line) or a chain
+	// whose private key stays in the Keychain (app).
+	Certs       [][]byte `json:"certs,omitempty"`
+	P12         []byte   `json:"p12,omitempty"`
+	P12Password string   `json:"p12Password,omitempty"`
+	Password    string   `json:"password,omitempty"`
 }
 
 var domainRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9])?)*$`)

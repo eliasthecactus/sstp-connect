@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -174,4 +175,24 @@ func configure(n netSettings, log func(string, ...any)) (undo func(), err error)
 	}
 	flushDNS()
 	return undo, nil
+}
+
+var helperUID uint32 // root, changed in tests
+
+// peerIsHelper checks that the program on the other side of the socket runs as root.
+func peerIsHelper(c net.Conn) bool {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return false
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return false
+	}
+	ok = false
+	raw.Control(func(fd uintptr) {
+		cred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+		ok = err == nil && cred.Uid == helperUID
+	})
+	return ok
 }

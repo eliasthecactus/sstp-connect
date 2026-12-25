@@ -34,6 +34,8 @@ type Status struct {
 	DNS    []string `json:"dns,omitempty"`
 	Log    string   `json:"log,omitempty"`
 	Error  string   `json:"error,omitempty"`
+
+	Sign *signRequest `json:"sign,omitempty"` // a question from the helper to the agent
 }
 
 // ncp is one side of an LCP or IPCP negotiation.
@@ -458,13 +460,13 @@ func (s *session) run(ctx context.Context) (wasUp bool, err error) {
 
 // runVPN connects and reconnects. It only retries once a connection has worked, so that a
 // wrong password or certificate cannot lock an account.
-func runVPN(ctx context.Context, cfg *Config, report func(Status)) {
+func runVPN(ctx context.Context, cfg *Config, sign signFunc, report func(Status)) {
 	fail := func(err error) { report(Status{State: "disconnected", Error: err.Error()}) }
 	if err := cfg.normalize(); err != nil {
 		fail(err)
 		return
 	}
-	creds, err := loadCredentials(cfg)
+	creds, err := loadCredentials(cfg, sign)
 	if err != nil {
 		fail(err)
 		return

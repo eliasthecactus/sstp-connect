@@ -81,7 +81,7 @@ main() {
 	old="$APP_DIR/.SSTP Connect.old.app"
 	$sudo rm -rf "$next" "$old"
 	$sudo /usr/bin/ditto "$new" "$next"
-	pkill -f "$APP/Contents/MacOS/sstpconnect ui" || true # the settings page of the old version
+	pkill -f "$APP/Contents/MacOS/SSTP Connect" || true # the old version, it is not connected
 	if [ -e "$APP" ]; then $sudo mv "$APP" "$old"; fi
 	if ! $sudo mv "$next" "$APP"; then
 		if [ -e "$old" ]; then $sudo mv "$old" "$APP"; fi

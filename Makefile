@@ -7,23 +7,33 @@ APP     := dist/SSTP Connect.app
 ZIP     := dist/SSTP-Connect-$(VERSION).zip
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.repo=$(REPO)
 GO      := cd source && go
+SWIFTC  := xcrun swiftc -swift-version 5 -O -suppress-warnings
 FUZZTIME := 60s
 
-.PHONY: help app zip sign update-key version notes install test test-slow test-root test-server fuzz clean
+.PHONY: help app zip sign update-key version notes install test test-go test-keychain test-slow test-root test-server fuzz clean
 
 help: ## Show this list
 	@awk -F ':.*## ' '/^[a-z-]+:.*## /{printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
+build/sstpconnect-%: FORCE
+	cd source && CGO_ENABLED=0 GOOS=darwin GOARCH=$* go build -trimpath -ldflags "$(LDFLAGS)" -o ../$@ .
+
+build/window-%: FORCE
+	$(SWIFTC) -parse-as-library -target $*-apple-macos13.0 -o $@ app/*.swift
+
+FORCE:
+
 app: ## Build dist/SSTP Connect.app for Apple silicon and Intel
 	rm -rf "$(APP)"
 	mkdir -p build "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/licenses"
-	for a in arm64 amd64; do \
-	  (cd source && CGO_ENABLED=0 GOOS=darwin GOARCH=$$a go build -trimpath -ldflags "$(LDFLAGS)" -o ../build/sstpconnect-$$a .) || exit 1; \
-	done
+	$(MAKE) -j4 build/sstpconnect-arm64 build/sstpconnect-amd64 build/window-arm64 build/window-x86_64
 	lipo -create -output "$(APP)/Contents/MacOS/sstpconnect" build/sstpconnect-arm64 build/sstpconnect-amd64
+	lipo -create -output "$(APP)/Contents/MacOS/SSTP Connect" build/window-arm64 build/window-x86_64
+	cp packaging/AppIcon.icns "$(APP)/Contents/Resources/"
 	sed 's/VERSION/$(VERSION)/' packaging/Info.plist > "$(APP)/Contents/Info.plist"
 	cp source/vendor/golang.org/x/crypto/LICENSE "$(APP)/Contents/Resources/licenses/golang-x.txt"
 	cp source/vendor/software.sslmate.com/src/go-pkcs12/LICENSE "$(APP)/Contents/Resources/licenses/go-pkcs12.txt"
+	codesign --force --sign - "$(APP)/Contents/MacOS/sstpconnect"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict "$(APP)"
 	@echo "Built $(APP) $(VERSION)"
@@ -52,7 +62,14 @@ install: app ## Build the app and copy it to /Applications
 	rm -rf "/Applications/SSTP Connect.app"
 	ditto "$(APP)" "/Applications/SSTP Connect.app"
 
-test: ## Run the automated tests, no administrator rights needed
+test: test-go test-keychain ## Run the automated tests, no administrator rights needed
+
+test-keychain: ## Test the use of the Keychain, with a temporary one
+	mkdir -p build
+	$(SWIFTC) -o build/keychain-test app/Keychain.swift app/tests/main.swift
+	build/keychain-test
+
+test-go: ## Test the VPN part, also on Linux
 	$(GO) vet . && go test -race -count=1 -cover .
 
 test-slow: ## Also test the detection of a dead server (2 minutes)
@@ -61,7 +78,7 @@ test-slow: ## Also test the detection of a dead server (2 minutes)
 test-root: ## Test the real interface, routes and DNS of this Mac (asks for your password)
 	mkdir -p build
 	$(GO) test -c -o ../build/mac.test .
-	sudo build/mac.test -test.run '^TestMac$$' -test.v
+	sudo build/mac.test -test.run '^TestMac' -test.v
 
 test-server: ## Run a local test server to try the app without a real VPN
 	SSTP_SERVE="$(CURDIR)/build/test-server" sh -c 'cd source && go test -run "^TestServe$$" -count=1 -timeout 0 -v .'

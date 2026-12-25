@@ -1,13 +1,21 @@
 # Changelog
 
-## 0.3.0
+## 0.3.0 (25.12.2026)
 
 ### Added
 
-- Updates from GitHub releases, on the settings page and with `sstpconnect update`. Only signed releases
-  are installed.
+- A native Mac app with a window and an icon in the menu bar replaces the settings page in the browser.
+- The private key of the certificate is kept in the macOS Keychain and cannot be exported from there.
+  The part that runs as root only gets signatures.
+- The VPN password can be saved in the Keychain.
+- Updates from GitHub releases, in the app and with `sstpconnect update`. Only signed releases are
+  installed.
 - `install.sh` installs the latest release or updates to it.
 - GitHub workflows that test every change and publish a release for every version tag.
+
+### Changed
+
+- On the command line, the certificate file is now given after the settings file.
 
 ## 0.2.0 (25.12.2026)
 

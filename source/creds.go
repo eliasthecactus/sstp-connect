@@ -21,6 +21,7 @@ type credentials struct {
 	identity string
 	cert     *tls.Certificate
 	roots    *x509.CertPool
+	p12Roots []*x509.Certificate // root CAs that were in the .p12 file
 }
 
 func parseCerts(b []byte) ([]*x509.Certificate, error) {
@@ -47,7 +48,8 @@ func parseCerts(b []byte) ([]*x509.Certificate, error) {
 	return x509.ParseCertificates(b)
 }
 
-func loadCredentials(c *Config) (*credentials, error) {
+// loadCredentials prepares the login. sign is used if the private key is in the Keychain.
+func loadCredentials(c *Config, sign signFunc) (*credentials, error) {
 	cr := &credentials{identity: strings.TrimSpace(c.Username)}
 	var err error
 	if cr.roots, err = x509.SystemCertPool(); err != nil {
@@ -68,18 +70,33 @@ func loadCredentials(c *Config) (*credentials, error) {
 		}
 		return cr, nil
 	}
-	if len(c.P12) == 0 {
-		return nil, fatalf("no certificate file selected")
-	}
-	key, leaf, chain, err := pkcs12.DecodeChain(c.P12, c.P12Password)
-	if errors.Is(err, pkcs12.ErrIncorrectPassword) {
-		return nil, fatalf("wrong password for the certificate file")
-	}
-	if err != nil {
-		return nil, fatalf("cannot read the certificate file, it must be a .p12/.pfx that includes the private key: %v", err)
-	}
-	if leaf, chain = matchKey(key, leaf, chain); leaf == nil {
-		return nil, fatalf("the certificate file contains no certificate that belongs to its private key")
+	var key any
+	var leaf *x509.Certificate
+	var chain []*x509.Certificate
+	switch {
+	case len(c.Certs) > 0:
+		for _, b := range c.Certs {
+			x, err := x509.ParseCertificate(b)
+			if err != nil {
+				return nil, fatalf("cannot read the certificate from the Keychain: %v", err)
+			}
+			chain = append(chain, x)
+		}
+		leaf, chain = chain[0], chain[1:]
+		key = &remoteKey{leaf.PublicKey, sign}
+	case len(c.P12) > 0:
+		key, leaf, chain, err = pkcs12.DecodeChain(c.P12, c.P12Password)
+		if errors.Is(err, pkcs12.ErrIncorrectPassword) {
+			return nil, fatalf("wrong password for the certificate file")
+		}
+		if err != nil {
+			return nil, fatalf("cannot read the certificate file, it must be a .p12/.pfx that includes the private key: %v", err)
+		}
+		if leaf, chain = matchKey(key, leaf, chain); leaf == nil {
+			return nil, fatalf("the certificate file contains no certificate that belongs to its private key")
+		}
+	default:
+		return nil, fatalf("choose a certificate")
 	}
 	if now := time.Now(); now.After(leaf.NotAfter) || now.Before(leaf.NotBefore) {
 		return nil, fatalf("your certificate is not valid now (valid %s to %s)", leaf.NotBefore.Format("02.01.2006"), leaf.NotAfter.Format("02.01.2006"))
@@ -88,6 +105,7 @@ func loadCredentials(c *Config) (*credentials, error) {
 	for _, ca := range chain {
 		if string(ca.RawIssuer) == string(ca.RawSubject) {
 			cr.roots.AddCert(ca)
+			cr.p12Roots = append(cr.p12Roots, ca)
 		} else {
 			tc.Certificate = append(tc.Certificate, ca.Raw)
 		}

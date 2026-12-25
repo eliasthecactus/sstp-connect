@@ -97,7 +97,7 @@ func connect(t testing.TB, cfg Config) *client {
 	ctx, c.stop = context.WithCancel(context.Background())
 	go func() {
 		defer close(c.ended)
-		runVPN(ctx, &cfg, func(s Status) {
+		runVPN(ctx, &cfg, nil, func(s Status) {
 			if s.Log != "" {
 				t.Log("client:", s.Log)
 			}
@@ -348,7 +348,7 @@ func TestCertificateFile(t *testing.T) {
 	ca := newCA(t, "Corp Root CA")
 	u := ca.user(t, testUser)
 	try := func(b []byte) (*credentials, error) {
-		return loadCredentials(&Config{Method: MethodTLS, P12: b, P12Password: "x"})
+		return loadCredentials(&Config{Method: MethodTLS, P12: b, P12Password: "x"}, nil)
 	}
 	cr, err := try(p12(t, u, "x", ca.cert))
 	if err != nil || cr.identity != testUser || len(cr.cert.Certificate) != 1 {

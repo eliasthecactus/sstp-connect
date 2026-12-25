@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"sync"
 	"syscall"
@@ -22,71 +21,73 @@ func main() {
 		}
 		return ""
 	}
-	switch arg(1) {
-	case "": // opened as an app
-		if err := background(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	case "ui":
-		runUI()
-	case "helper": // started as root by the UI, talks over a private socket
-		runHelper(arg(2))
-	case "connect": // sudo sstpconnect connect config.json
-		runCLI(arg(2))
-	case "update":
-		if err := runUpdate(); err != nil {
+	fail := func(err error) {
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(1)
 		}
+	}
+	switch arg(1) {
+	case "agent": // started by the app, talks over standard input and output
+		fail(runAgent())
+	case "helper": // started as root by the agent, talks over a private socket
+		c, err := net.Dial("unix", arg(2))
+		fail(err)
+		fail(runHelper(c))
+	case "connect": // sudo sstpconnect connect config.json [certificate.p12]
+		runCLI(arg(2), arg(3))
+	case "update":
+		fail(runUpdate())
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Println("usage: sstpconnect [ui | update | version]  |  sudo sstpconnect connect config.json")
+		fmt.Println("usage: sstpconnect update | version\n       sudo sstpconnect connect config.json [certificate.p12]")
 		os.Exit(2)
 	}
 }
 
-// background starts the program again on its own and returns, so that macOS sees the app as
-// finished. Opening it a second time then starts it again, which shows the settings page.
-func background() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	c := exec.Command(exe, "ui")
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return c.Start()
-}
-
-func runHelper(path string) {
-	c, err := net.Dial("unix", path)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+func runHelper(c net.Conn) error {
+	defer c.Close()
 	r := bufio.NewReader(c)
 	line, err := r.ReadBytes('\n')
 	cfg := &Config{}
-	if err != nil || json.Unmarshal(line, cfg) != nil {
-		os.Exit(1)
+	if err == nil {
+		err = json.Unmarshal(line, cfg)
+	}
+	if err != nil {
+		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer cancel()
-	go func() { // the UI closes the socket to disconnect, also when it dies
-		r.ReadByte()
-		cancel()
-	}()
 	var mu sync.Mutex
 	enc := json.NewEncoder(c)
-	runVPN(ctx, cfg, func(s Status) { mu.Lock(); enc.Encode(s); mu.Unlock() })
+	report := func(s Status) { mu.Lock(); enc.Encode(s); mu.Unlock() }
+	desk := &signDesk{ask: func(q signRequest) { report(Status{Sign: &q}) }}
+	go func() { // the agent closes the socket to disconnect, also when it dies
+		defer cancel()
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var a signAnswer
+			if json.Unmarshal(line, &a) == nil {
+				desk.answer(a)
+			}
+		}
+	}()
+	runVPN(ctx, cfg, desk.sign, report)
+	return nil
 }
 
-func runCLI(path string) {
+func runCLI(path, p12 string) {
 	b, err := os.ReadFile(path)
 	cfg := &Config{}
 	if err == nil {
 		err = json.Unmarshal(b, cfg)
+	}
+	if err == nil && p12 != "" {
+		cfg.P12, err = os.ReadFile(p12)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -101,7 +102,7 @@ func runCLI(path string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	failed := false
-	runVPN(ctx, cfg, func(s Status) {
+	runVPN(ctx, cfg, nil, func(s Status) {
 		switch {
 		case s.Error != "":
 			failed = s.State == "disconnected" // a lost connection is tried again

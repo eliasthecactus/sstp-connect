@@ -1,0 +1,279 @@
+import SwiftUI
+
+extension Model {
+    var title: String {
+        ["connected": "Connected", "connecting": "Connecting", "retrying": "Reconnecting"][status.state] ?? "Disconnected"
+    }
+
+    var symbol: String {
+        switch status.state {
+        case "connected": return "lock.shield.fill"
+        case "connecting", "retrying": return "arrow.triangle.2.circlepath"
+        default: return "lock.shield"
+        }
+    }
+
+    var color: Color {
+        switch status.state {
+        case "connected": return .green
+        case "connecting", "retrying": return .orange
+        default: return .secondary
+        }
+    }
+
+    var subtitle: String {
+        if status.state == "connected" {
+            return ([status.ip].compactMap { $0 } + (status.dns.map { $0.isEmpty ? [] : ["DNS " + $0.joined(separator: ", ")] } ?? [])).joined(separator: ", ")
+        }
+        if let d = status.detail, !d.isEmpty { return d }
+        return config.server.isEmpty ? "Not set up yet" : config.server
+    }
+}
+
+/// A text field with a grey hint while it is empty. The one of macOS looks like a real value here.
+private struct Field: View {
+    let label: String
+    @Binding var text: String
+    let hint: String
+    var axis = Axis.horizontal
+
+    var body: some View {
+        TextField(label, text: $text, prompt: Text(""), axis: axis)
+            .overlay(alignment: .trailing) {
+                if text.isEmpty { Text(hint).foregroundStyle(.tertiary).allowsHitTesting(false).accessibilityHidden(true) }
+            }
+            .accessibilityHint(hint)
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let latest = model.latest { UpdateBar(latest: latest) }
+            Header()
+            Divider()
+            TabView {
+                LoginTab().tabItem { Text("Login") }
+                NetworkTab().tabItem { Text("Network") }
+                LogTab().tabItem { Text("Log") }
+            }
+            .padding(12)
+        }
+        .frame(minWidth: 460, minHeight: 480)
+        .sheet(isPresented: Binding(get: { model.pendingP12 != nil }, set: { if !$0 { model.pendingP12 = nil } })) { PasswordSheet() }
+        .onDisappear { Task { await model.saveIfChanged() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.reloadIdentities() }
+    }
+}
+
+private struct UpdateBar: View {
+    @EnvironmentObject private var model: Model
+    let latest: String
+
+    var body: some View {
+        HStack {
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+            Text("Version \(latest) is available.")
+            if let page = model.updatePage { Link("What is new", destination: page) }
+            Spacer()
+            Button(model.updating ? "Updating…" : "Update") { model.update() }
+                .disabled(model.updating || model.busy)
+                .help(model.busy ? "Disconnect first" : "Install the update and open the app again")
+        }
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .background(.quaternary.opacity(0.5))
+    }
+}
+
+private struct Header: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Image(systemName: model.symbol).font(.system(size: 30)).foregroundStyle(model.color).frame(width: 38).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.title).font(.title2.weight(.semibold))
+                    Text(model.subtitle).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Spacer()
+                Button(model.busy ? "Disconnect" : "Connect") { model.toggle() }
+                    .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.loaded || model.working || model.updating)
+            }
+            if let problem = model.problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).textSelection(.enabled)
+            }
+            if let note = model.note {
+                Label(note, systemImage: "info.circle").foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(20)
+    }
+}
+
+private struct LoginTab: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        Form {
+            Section {
+                Field(label: "VPN server", text: $model.config.server, hint: "vpn.example.com")
+                Picker("Login", selection: $model.config.method) {
+                    Text("Certificate inside PEAP").tag("peap-tls")
+                    Text("Certificate (EAP-TLS)").tag("tls")
+                    Text("User name and password").tag("peap-mschapv2")
+                }
+                if model.config.usesPassword {
+                    TextField("User name", text: $model.config.username)
+                    SecureField("Password", text: $model.password).onSubmit { model.toggle() }
+                    Toggle("Save the password in the Keychain", isOn: $model.config.savePassword)
+                } else {
+                    CertificatePicker()
+                    Field(label: "User name", text: $model.config.username, hint: "from the certificate")
+                }
+            } footer: {
+                Button("Load Intune Profile…") { model.importProfile() }
+            }
+            Section("Check of the login server (NPS)") {
+                ListField("Server names", $model.config.serverNames, "nps.example.com")
+                ListField("Root CA thumbprints", $model.config.rootThumbprints, "optional")
+                LabeledContent("Internal root CA") {
+                    if !model.config.caName.isEmpty {
+                        Text(model.config.caName)
+                        Button("Remove") { model.config.ca = nil; model.config.caName = "" }
+                    }
+                    Button("Choose…") { model.importCA() }
+                }
+                .help("Only needed if this Mac does not trust the CA yet")
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(model.busy)
+    }
+}
+
+private struct CertificatePicker: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        Picker("Certificate", selection: $model.config.identity) {
+            if model.identity == nil {
+                Text(model.config.identity.isEmpty ? "None" : "Not in the Keychain").tag(model.config.identity)
+            }
+            ForEach(model.identities) { i in
+                Text(i.issuer.isEmpty || i.issuer == i.name ? i.name : "\(i.name) (\(i.issuer))").tag(i.id)
+            }
+        }
+        LabeledContent {
+            Button("Import .p12…") { model.importCertificate() }
+        } label: {
+            if let i = model.identity {
+                Text("\(i.expired ? "Expired" : "Valid until") \(i.expires.formatted(date: .numeric, time: .omitted))")
+                    .foregroundStyle(i.expired ? .red : .secondary)
+            } else {
+                Text("The private key stays in the Keychain").foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct NetworkTab: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        Form {
+            Section("Routes") {
+                Toggle("Send all traffic through the VPN", isOn: $model.config.fullTunnel)
+                if !model.config.fullTunnel {
+                    ListField("Through the VPN", $model.config.routes, "10.0.0.0/8")
+                    Toggle("Also the network of the assigned address, like Windows", isOn: $model.config.classRoute)
+                }
+                ListField("Not through the VPN", $model.config.exclude, "none")
+            }
+            Section("DNS") {
+                ListField("Internal domains", $model.config.dnsSuffixes, "corp.example.com")
+                ListField("DNS servers", $model.config.dnsServers, "from the VPN server")
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(model.busy)
+    }
+}
+
+/// A text field for a list, one entry per line.
+private struct ListField: View {
+    let label: String
+    let hint: String
+    @Binding var list: [String]?
+
+    init(_ label: String, _ list: Binding<[String]?>, _ hint: String) {
+        self.label = label
+        self.hint = hint
+        _list = list
+    }
+
+    var body: some View {
+        Field(label: label, text: Binding(
+            get: { (list ?? []).joined(separator: "\n") },
+            set: { list = $0.isEmpty ? [] : $0.components(separatedBy: CharacterSet(charactersIn: "\n,;")) }
+        ), hint: hint, axis: .vertical)
+            .lineLimit(1...8)
+            .help("Separate several entries with a comma")
+    }
+}
+
+private struct LogTab: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            ScrollView {
+                Text(model.log.isEmpty ? "Nothing has happened yet." : model.log.joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(model.log.isEmpty ? .secondary : .primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Text(model.version == "dev" ? "Development build" : "Version \(model.version)").foregroundStyle(.secondary)
+                Spacer()
+                Button("Copy Log") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(model.log.joined(separator: "\n"), forType: .string)
+                }
+                .disabled(model.log.isEmpty)
+            }
+        }
+        .padding(12)
+    }
+}
+
+private struct PasswordSheet: View {
+    @EnvironmentObject private var model: Model
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Password of the certificate file").font(.headline)
+            Text("It is only needed once. The private key moves to your Keychain and cannot be exported from there.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            SecureField("Password", text: $password).onSubmit(finish)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { model.pendingP12 = nil }.keyboardShortcut(.cancelAction)
+                Button("Import", action: finish).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+
+    private func finish() {
+        Task { await model.finishImport(password: password) }
+    }
+}

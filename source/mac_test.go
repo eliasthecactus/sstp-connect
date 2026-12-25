@@ -5,10 +5,12 @@ package main
 import (
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -110,6 +112,45 @@ func TestMac(t *testing.T) {
 		t.Error("server: ", p)
 	}
 	os.Remove(resolverDir) // only if empty
+}
+
+// Only a program that runs as root may take the settings from the agent.
+func TestMacHelperRights(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs administrator rights, use: make test-root")
+	}
+	dir, err := os.MkdirTemp("/tmp", "sstp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	os.Chmod(dir, 0o755)
+	os.Chmod(sock, 0o777)
+	const nobody = 4294967294
+	for uid, want := range map[uint32]bool{0: true, nobody: false} {
+		c := exec.Command("/usr/bin/nc", "-U", sock)
+		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		l.(*net.UnixListener).SetDeadline(time.Now().Add(5 * time.Second))
+		x, err := l.Accept()
+		if err != nil {
+			t.Fatal(uid, err)
+		}
+		if peerIsHelper(x) != want {
+			t.Errorf("user %d accepted: %v", uid, !want)
+		}
+		x.Close()
+		c.Process.Kill()
+		c.Wait()
+	}
 }
 
 // TestServe runs the test server for trying out the finished app. Run it with: make test-server

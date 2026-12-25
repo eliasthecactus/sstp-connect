@@ -5,14 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"html"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 const profile = `<VPNProfile><RememberCredentials>true</RememberCredentials><AlwaysOn>true</AlwaysOn>
@@ -39,7 +33,7 @@ func TestImport(t *testing.T) {
 			t.Fatal(name, err)
 		}
 		j, _ := json.Marshal(c)
-		want := `{"server":"vpn1.corp.test","method":"peap-tls","username":"","serverNames":["nps1.corp.test","nps2.corp.test"],"rootThumbprints":["00112233445566778899aabbccddeeff00112233"],"routes":["10.0.0.0/8"],"exclude":["10.9.9.9/32"],"fullTunnel":false,"classRoute":false,"dnsServers":["10.0.0.53","10.0.0.54"],"dnsSuffixes":["corp.test"],"p12":null,"p12Name":"","ca":null,"caName":""}`
+		want := `{"server":"vpn1.corp.test","method":"peap-tls","username":"","serverNames":["nps1.corp.test","nps2.corp.test"],"rootThumbprints":["00112233445566778899aabbccddeeff00112233"],"routes":["10.0.0.0/8"],"exclude":["10.9.9.9/32"],"fullTunnel":false,"classRoute":false,"dnsServers":["10.0.0.53","10.0.0.54"],"dnsSuffixes":["corp.test"],"identity":"","savePassword":false,"ca":null,"caName":""}`
 		if string(j) != want {
 			t.Fatalf("%s\n%s", name, j)
 		}
@@ -97,53 +91,5 @@ func TestEarlySuccess(t *testing.T) {
 	e := newEAPPeer(&Config{Method: MethodTLS}, &credentials{}, t.Logf)
 	if _, done, err := e.handle([]byte{3, 1, 0, 4}); done || err == nil {
 		t.Fatal("accepted")
-	}
-}
-
-func TestUI(t *testing.T) {
-	bin := t.TempDir() + "/sc"
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatal(string(out))
-	}
-	startHelper = func(s string) error { return exec.Command(bin, "helper", s).Run() }
-	u := &ui{dir: t.TempDir(), token: "tok", st: Status{State: "disconnected"}}
-	s := httptest.NewServer(u.handler())
-	defer s.Close()
-	u.host = strings.TrimPrefix(s.URL, "http://")
-	do := func(m, p, body, tok string) (int, string) {
-		r, _ := http.NewRequest(m, s.URL+p, strings.NewReader(body))
-		r.Header.Set("X-Token", tok)
-		x, err := http.DefaultClient.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(x.Body)
-		return x.StatusCode, string(b)
-	}
-	if c, _ := do("GET", "/api/config", "", "bad"); c != 403 {
-		t.Fatal("token not checked")
-	}
-	if c, _ := do("GET", "/", "", "tok"); c != 403 {
-		t.Fatal("page without token")
-	}
-	c, b := do("POST", "/api/connect", `{"server":"127.0.0.1:1","method":"peap-mschapv2","username":"u","password":"SECRET","p12Password":"SECRET"}`, "tok")
-	if c != 200 || strings.Contains(b, "SECRET") {
-		t.Fatal(c, b)
-	}
-	for i := 0; ; i++ {
-		time.Sleep(100 * time.Millisecond)
-		_, b = do("GET", "/api/state", "", "tok")
-		if strings.Contains(b, `"busy":false`) {
-			break
-		}
-		if i > 50 {
-			t.Fatal(b)
-		}
-	}
-	if !strings.Contains(b, "cannot reach 127.0.0.1:1") {
-		t.Fatal(b)
-	}
-	if f, _ := os.ReadFile(u.dir + "/config.json"); len(f) == 0 || bytes.Contains(f, []byte("SECRET")) {
-		t.Fatal("password on disk or nothing saved")
 	}
 }

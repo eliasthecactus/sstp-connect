@@ -40,5 +40,5 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: make test
+      - run: make test-go
       - run: shellcheck install.sh

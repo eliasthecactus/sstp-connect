@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 
@@ -36,3 +37,7 @@ func configure(n netSettings, log func(string, ...any)) (func(), error) {
 	log("test config %+v", n)
 	return func() {}, nil
 }
+
+var helperUID uint32
+
+func peerIsHelper(net.Conn) bool { return true }

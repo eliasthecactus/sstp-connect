@@ -233,11 +233,11 @@ func (cr *credentials) verifyNPS(c *Config, certs []*x509.Certificate) error {
 	}
 	chains, err := leaf.Verify(x509.VerifyOptions{Roots: cr.roots, Intermediates: inter})
 	if err != nil {
-		return fmt.Errorf("the login server certificate (%s, issued by %s) is not trusted, add your root CA file: %w",
+		return fmt.Errorf("the login server certificate (%s, issued by %s) is not trusted, choose your internal root CA: %w",
 			strings.Join(names, ", "), leaf.Issuer.CommonName, err)
 	}
 	if len(c.ServerNames) == 0 && len(c.RootThumbprints) == 0 {
-		return fmt.Errorf("no login server name is set. This server calls itself %q (issued by %s). If that is your NPS, enter this name under \"Login server name\"",
+		return fmt.Errorf("no login server name is set. This server calls itself %q (issued by %s). If that is your NPS, enter this name under \"Server names\"",
 			names[0], leaf.Issuer.CommonName)
 	}
 	if len(c.ServerNames) > 0 {

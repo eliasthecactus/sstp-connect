@@ -1,63 +1,245 @@
-# SSTP Connect
+<p align="center">
+  <img src="docs/icon.png" width="128" alt="">
+</p>
 
-A small SSTP VPN client for macOS that works with Microsoft RRAS and NPS. macOS has no SSTP client
-of its own. This one is a native app without `pppd`, kernel extension or virtual machine.
+<h1 align="center">SSTP Connect</h1>
 
-- Reads the ProfileXML that you deploy with Intune, or you fill in everything by hand.
-- Logs in with a certificate or a password: EAP-TLS, PEAP with EAP-TLS, PEAP with MS-CHAPv2.
-- Keeps the private key in the macOS Keychain. It cannot be exported from there.
-- Sets routes and DNS for your internal domains, and removes them again when you disconnect.
-- Reconnects by itself after a lost connection. An icon in the menu bar shows the state.
+<p align="center">
+  A native SSTP VPN client for macOS that works with Microsoft RRAS and NPS.<br>
+  Load your Intune profile, choose your certificate, connect.
+</p>
 
-> **Status:** tested on macOS against the test server in this repository. Not tested yet against a
-> real RRAS and NPS server. See [What is tested](#what-is-tested).
+<p align="center">
+  <a href="https://github.com/eliasthecactus/sstp-connect/releases/latest"><img src="https://img.shields.io/github/v/release/eliasthecactus/sstp-connect?label=release" alt="Latest release"></a>
+  <a href="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml"><img src="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/Apple%20silicon%20and%20Intel-lightgrey" alt="Apple silicon and Intel">
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/connected-dark.png">
+    <img src="docs/connected-light.png" width="400" alt="The window of the app while it is connected">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/network-dark.png">
+    <img src="docs/network-light.png" width="400" alt="The network settings with routes and DNS">
+  </picture>
+</p>
+
+Many companies run their Windows VPN over **SSTP**, because it uses HTTPS on port 443 and passes almost
+every firewall. macOS has no client for it. SSTP Connect is a small app that fills this gap. It needs no
+`pppd`, no kernel extension and no virtual machine.
+
+> [!IMPORTANT]
+> This is a young project. It is tested on macOS against the [practice server](#practice-server) in this
+> repository, but **not yet against a real RRAS and NPS server**. See [What is tested](#what-is-tested).
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [First connection](#first-connection)
+- [Everyday use](#everyday-use)
+- [Settings](#settings)
+- [If it does not connect](#if-it-does-not-connect)
+- [Security](#security)
+- [Limits](#limits)
+- [Command line](#command-line)
+- [How it works](#how-it-works)
+- [Development](#development)
+- [License](#license)
+
+## Features
+
+| | |
+| --- | --- |
+| **Reads your Intune profile** | Takes server, login type, routes and DNS from the ProfileXML of the user tunnel. You can also fill in everything by hand. |
+| **Three login types** | EAP-TLS, PEAP with EAP-TLS, and PEAP with MS-CHAPv2. |
+| **Keychain** | The private key of your certificate lives in the macOS Keychain and cannot be exported from there. |
+| **Routes and DNS** | Only company traffic goes through the VPN, or everything. Internal domains use the internal DNS servers. |
+| **Reconnects** | Notices a lost connection and connects again by itself. |
+| **Cleans up** | Removes its routes and DNS settings when you disconnect or quit. |
+| **Menu bar** | Shows the state, connects and disconnects. The window can stay closed. |
+| **Signed updates** | Finds new releases on GitHub and installs them with one click. |
+
+## Requirements
+
+**On the Mac**
+
+- macOS 13 or later, Apple silicon or Intel
+- An administrator password, because only administrators can create a network interface
+
+**On the server side**
+
+- Windows Server with RRAS and SSTP, reachable on TCP port 443 (or another port that you add to the server name)
+- NPS, or another RADIUS server, that offers one of the three login types
+- TLS 1.2 with Extended Master Secret, which current Windows updates include
+- IPv4 addresses for the clients
+
+**For a login with certificate**
+
+- Your certificate with its private key as a `.p12` or `.pfx` file, or already in your Keychain
+- The purpose *Client Authentication*, and your user name (UPN) in the certificate
 
 ## Install
 
-You need macOS 13 or later. This installs the latest release in `/Applications`, or updates it:
+### With the script
 
-    curl -fsSL https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/install.sh | sh
+Paste this into the Terminal. It installs the latest release in `/Applications`. Run it again to update.
 
-While the repository is private, the script needs `gh`, signed in, and you have to get it this way:
+```bash
+curl -fsSL https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/install.sh | sh
+```
 
-    gh api repos/eliasthecactus/sstp-connect/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+[The script](install.sh) checks the signature of the release and changes nothing if it is wrong. To
+install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
 
-To build it yourself, you need Go 1.26 or later and Xcode or its command line tools:
+### By hand
 
-    make install
+1. Download `SSTP-Connect-<version>.zip` from the [latest release](https://github.com/eliasthecactus/sstp-connect/releases/latest) and open it.
+2. Move **SSTP Connect** to your applications folder.
+3. The app is not signed with an Apple Developer ID, so macOS blocks it after a download in the browser.
+   Allow it once:
 
-If you download the zip with a browser instead, macOS blocks the app because it is not signed by
-Apple. Allow it once:
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/SSTP Connect.app"
+   ```
 
-    xattr -dr com.apple.quarantine "/Applications/SSTP Connect.app"
+<details>
+<summary>Check the signature of a download yourself</summary>
+
+```bash
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.3.0/SSTP-Connect-0.3.0.zip
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.3.0/SSTP-Connect-0.3.0.zip.sig
+curl -fsSLO https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/source/update_key.pub
+openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.3.0.zip.sig SSTP-Connect-0.3.0.zip
+```
+
+The answer must be `Verified OK`.
+
+</details>
+
+### From the source
+
+You need Go 1.26 or later, and Xcode or its command line tools.
+
+```bash
+git clone https://github.com/eliasthecactus/sstp-connect.git
+cd sstp-connect
+make install
+```
+
+### Uninstall
+
+Quit the app, then:
+
+```bash
+rm -rf "/Applications/SSTP Connect.app" ~/Library/"Application Support"/"SSTP Connect"
+```
+
+Your certificate stays in the Keychain. To remove it, open **Keychain Access**, delete it under
+**My Certificates**, and delete the entry *SSTP Connect* under **Passwords** if there is one.
+
+## First connection
+
+### 1. Get the profile
+
+You need the XML of the **user tunnel**. The device tunnel uses IKEv2 and works only on Windows.
+
+- **From Intune:** open the configuration profile of the VPN. If it is a *custom* profile, it has a setting
+  with the OMA-URI `./User/Vendor/MSFT/VPNv2/<name>/ProfileXML`. Its value is the XML that you need.
+  Microsoft describes the format in the [VPNv2 CSP](https://learn.microsoft.com/en-us/windows/client-management/mdm/vpnv2-csp).
+- **From a Windows PC with the VPN:** this saves only the login part, the
+  [EAP configuration](https://learn.microsoft.com/en-us/windows/client-management/mdm/eap-configuration).
+  Fill in the server, routes and DNS by hand.
+
+  ```powershell
+  (Get-VpnConnection -Name "Your VPN").EapConfigXmlStream.InnerXml | Out-File eap.xml -Encoding utf8
+  Get-VpnConnection -Name "Your VPN" | Select-Object ServerAddress, SplitTunneling, Routes
+  Get-DnsClientNrptPolicy
+  ```
+
+- **Without any XML:** ask your administrator for the values in the table [Settings](#settings).
+
+### 2. Get your certificate
+
+You can skip this for a login with user name and password.
+
+- **From Windows:** open `certmgr.msc`, go to **Personal**, then **Certificates**. Right-click your certificate,
+  choose **All Tasks**, then **Export**, and export it **with the private key** as `.pfx`.
+- **If Windows does not offer the private key:** it is locked to that PC. Ask your administrator for a
+  separate certificate for the Mac. That is the better way anyway, because it can be revoked on its own.
+
+### 3. Set up the app
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/login-dark.png">
+    <img src="docs/login-light.png" width="420" alt="The login settings">
+  </picture>
+</p>
+
+1. Open **SSTP Connect** and click **Load Intune Profile**. The app fills in the fields and tells you what
+   it had to skip.
+2. Click **Import .p12** and enter the password of the file. The key moves to your Keychain. You need the
+   password only this once, and you can delete the file afterwards.
+3. If your company has its own root CA that the Mac does not know, choose its certificate under
+   **Internal root CA**.
+
+### 4. Connect
+
+Click **Connect**. macOS asks for an administrator password, then the shield turns green. To check the
+connection, open an internal page, or run `ping` with the name of an internal server.
+
+## Everyday use
+
+- **Close the window** whenever you like. The connection stays up, and the shield in the menu bar opens the
+  window again.
+- **Quit** disconnects first. The same happens if the app crashes.
+- **After sleep or a change of the network,** the app notices the lost connection within about 50 seconds. It
+  then tries again after 2 seconds, and waits longer each time, up to a minute.
+- **Settings are locked while you are connected.** Disconnect to change them.
+
+| Shield in the menu bar | Meaning |
+| --- | --- |
+| Outline | Disconnected |
+| Two arrows in a circle | Connecting or reconnecting |
+| Filled | Connected |
+
+| Shortcut | Action |
+| --- | --- |
+| <kbd>⌘</kbd> <kbd>K</kbd> | Connect or disconnect |
+| <kbd>⌘</kbd> <kbd>O</kbd> | Load an Intune profile |
+| <kbd>⌘</kbd> <kbd>Q</kbd> | Disconnect and quit |
 
 ### Updates
 
-When you open the app, it asks GitHub for the newest release. If there is one, an **Update** button
-appears. Nothing is installed without a click, and not while you are connected. This needs a public
-repository. The same from the command line:
+When it opens, the app asks GitHub for the newest release. If there is one, an **Update** button appears.
+Nothing is installed without your click, and not while you are connected. The app then opens again in the
+new version, with all your settings.
 
-    "/Applications/SSTP Connect.app/Contents/MacOS/sstpconnect" update
+> [!NOTE]
+> After an update, macOS asks once more whether SSTP Connect may use the key in your Keychain. Enter your
+> Mac password and choose **Always Allow**. The app is not signed with an Apple Developer ID, so every
+> version is a new program for macOS.
 
-The app and the script only install a release with a valid signature.
+## Settings
 
-After an update, macOS asks once more whether SSTP Connect may use the key in your Keychain. Enter your
-Mac password and choose **Always Allow**. The reason is that the app is not signed with an Apple
-Developer ID, so every version is a new program for macOS.
+### Login
 
-## Use
-
-1. Open **SSTP Connect**.
-2. **Load Intune Profile**: the ProfileXML of the *user* tunnel. An EAP-only XML fills in just the login part.
-   Without an XML, fill in the fields by hand.
-3. Choose your **Certificate**. If it is not in the Keychain yet, click **Import .p12** and enter the
-   password of the file. You need it only once and can delete the file afterwards. Not needed for
-   password logins.
-4. Click **Connect**. macOS asks for an administrator password, because only administrators can create
-   a network interface.
-
-You can close the window, the connection stays up. The icon in the menu bar opens it again. **Quit**
-disconnects.
+| Field | What to enter | In the ProfileXML |
+| --- | --- | --- |
+| VPN server | Public name of the VPN server, for example `vpn.example.com`. Another port works too: `vpn.example.com:8443` | `Servers` (the first one) |
+| Login | See the next table | `EapHostConfig` |
+| Certificate | Your certificate from the Keychain. The list shows only certificates that are allowed for logins | |
+| User name | Leave it empty to take the UPN, or else the e-mail address, from the certificate. Required for password logins | |
+| Password | Only for password logins. Saved in the Keychain if you turn that on | |
+| Server names | Name in the certificate of the NPS, not of the VPN server. Regular expressions work like on Windows | `ServerNames` |
+| Root CA thumbprints | SHA-1 thumbprint of the CA that the NPS certificate must come from. Optional if you enter a server name | `TrustedRootCA` |
+| Internal root CA | Certificate of your own root CA as `.cer`, `.crt`, `.pem` or `.der`. Only needed if the Mac does not trust it | |
 
 | Login in the app | EAP types in the XML |
 | --- | --- |
@@ -65,96 +247,236 @@ disconnects.
 | Certificate inside PEAP | 25 with 13 inside |
 | User name and password | 25 with 26 inside |
 
-From the command line, with the settings saved by the app and the certificate as a file:
+### Network
 
-    sudo P12_PASSWORD=... "/Applications/SSTP Connect.app/Contents/MacOS/sstpconnect" \
-      connect ~/Library/Application\ Support/SSTP\ Connect/config.json certificate.p12
+| Field | What to enter | In the ProfileXML |
+| --- | --- | --- |
+| Send all traffic through the VPN | Off: only the routes below. On: everything | `RoutingPolicyType` |
+| Through the VPN | Networks behind the VPN, for example `10.0.0.0/8` | `Route` |
+| Also the network of the assigned address | Adds the /8, /16 or /24 network that belongs to your VPN address, like Windows does | `DisableClassBasedDefaultRoute` (reversed) |
+| Not through the VPN | Exceptions from the routes above | `Route` with `ExclusionRoute` |
+| Internal domains | Names that the internal DNS servers answer, for example `corp.example.com` | `DomainNameInformation`, `DnsSuffix` |
+| DNS servers | Leave it empty to use the ones from the VPN server | `DnsServers` |
 
-For password logins, use `VPN_PASSWORD` and leave out the file.
+Fields for several values take one per line. You can also separate them with a comma.
 
 ## If it does not connect
 
-Open the tab **Log**. For a refused login, the reason is in the NPS event log (event 6273).
+Open the tab **Log** first. If the server refused the login, only the server knows why: look at the event log
+of the NPS, event 6273.
 
 | Message | What to do |
 | --- | --- |
-| `the login server certificate ... is not trusted` | Choose your internal root CA under **Internal root CA**, or install it in the *System* keychain. The login keychain is not enough, because the connection runs as root. |
-| The same message, although the root CA is in the System keychain | macOS refuses server certificates that are valid for more than 825 days or have no DNS name (SAN). Choose the root CA file in the app, then it checks the certificate itself. |
-| `no login server name is set` | Enter the name shown in the message under **Server names**, if it is your NPS. |
-| `the server closed the connection during login` | The server offers no EAP, or not this login type. Check the RRAS authentication methods and the NPS policy. |
+| `cannot reach ...` | Check the server name and your internet connection. |
+| `... does not answer as an SSTP server` | The address answers, but not with SSTP. Check the name, and whether SSTP is turned on in RRAS. A proxy or firewall in between can also be the reason. |
+| `the login server certificate ... is not trusted` | Choose your **Internal root CA**, or install it in the *System* keychain. The login keychain is not enough, because the connection runs as root. |
+| The same message, although the root CA is in the System keychain | macOS refuses server certificates that are valid for more than 825 days or have no DNS name (SAN). Choose the root CA in the app, then it checks the certificate itself. |
+| `no login server name is set` | The message contains the name of the server. If that is your NPS, enter it under **Server names**. |
+| `the login server is ..., but only ... is allowed` | The name of the NPS has changed, or the profile is old. Ask your administrator before you change **Server names**. |
+| `the server closed the connection during login` | The server offers no EAP, or not this login type. Check the authentication methods in RRAS and the network policy in NPS. |
+| `the server rejected the login` | Look for event 6273 on the NPS. Common reasons: no policy fits, the account is not in the right group, or the certificate does not belong to an account. |
+| `the certificate contains no user name (UPN)` | Enter your **User name** by hand, for example `name@example.com`. |
+| `this certificate is not meant for logins` | The certificate lacks the purpose *Client Authentication*. You need another one. |
 | `access to the Keychain was refused` | Connect again and choose **Always Allow** when macOS asks. |
-| `the login server does not support Extended Master Secret` | Install the current updates on the NPS. |
-| Connected, but internal names do not resolve | Add the domain under **Internal domains**. `nslookup` and `dig` ignore these settings, use `ping` or `dscacheutil -q host -a name <name>`. |
+| `the login server does not support Extended Master Secret` | Install the current Windows updates on the NPS. |
+| `PEAP crypto binding check failed` | Somebody may be intercepting the login, for example a firewall that opens TLS. Do not work around it. |
+| Connected, but internal names do not resolve | Add the domain under **Internal domains**. `nslookup` and `dig` ignore these settings, so test with `ping` or `dscacheutil -q host -a name <name>`. |
+| Connected, but a server does not answer | Its network is probably missing under **Through the VPN**. `route -n get <address>` must show an interface that starts with `utun`. |
 | Names still go to the VPN after a crash | Connect and disconnect once, or delete the files in `/etc/resolver` that start with `# created by SSTP Connect`. |
+
+Still stuck? [Open an issue](https://github.com/eliasthecactus/sstp-connect/issues) with the message and the
+log. The log contains no passwords, but it does contain your user name, server names and addresses. This
+page is public, so replace them first.
+
+## Security
+
+### Where your secrets are
+
+| What | Where | Who can read it |
+| --- | --- | --- |
+| Private key of the certificate | Login keychain, marked as not exportable | Nobody. The app can only use it to sign |
+| Password of the `.p12` file | Nowhere. It is used once for the import | |
+| VPN password | Only in memory, or in the login keychain if you turn that on | The app, after macOS has allowed it |
+| Other settings | `~/Library/Application Support/SSTP Connect/config.json` | Only your user |
+
+This protects you if somebody copies your files. It does not protect you from somebody who controls your Mac
+while you are logged in.
+
+### What protects the connection
+
+- The certificates of the VPN server and of the NPS are always checked. There is no switch to turn this off.
+- Crypto binding ties the login to the TLS connection, so nobody in between can take it over.
+- A failed first login is not repeated, so a wrong password cannot lock your account.
+- Revocation lists (CRL and OCSP) are not checked.
+
+### What runs as root
+
+Only the part that creates the interface and holds the connection. It gets the settings over a private socket
+and never sees your private key: it asks the app for each signature. It is started from the app bundle, so
+whoever can change the app in `/Applications` could get root rights at the next connect.
+
+### Updates
+
+Every release is signed. The app contains the public key and refuses everything else, also an old release
+under a new number. The private key is a secret of this repository. Whoever controls the repository can
+publish an update.
+
+### What the app sends
+
+The app talks to your VPN server and to GitHub, nobody else. GitHub sees your IP address and the program name
+`sstp-connect` when the app looks for an update. There are no statistics and no tracking.
 
 ## Limits
 
 - IPv4 only. IPv6 routes and DNS servers in the profile are skipped.
-- No Always On, no trusted network detection and no device tunnel (Windows only, IKEv2).
-- While it reconnects, routes and DNS are removed, so traffic goes out over the normal network.
-- With **Send all traffic through the VPN**, IPv6 traffic stays outside, and only the internal domains use the DNS servers of the VPN.
+- No Always On, no trusted network detection and no device tunnel.
+- **While it reconnects, routes and DNS are removed, so traffic goes out over the normal network.** Do not rely
+  on the app as a kill switch.
+- With **Send all traffic through the VPN**, IPv6 traffic stays outside, and only the internal domains use the
+  DNS servers of the VPN.
+- The login uses TLS 1.2. An NPS that accepts only TLS 1.3 does not work.
+- One connection and one set of settings at a time.
 
-## Security
+## Command line
 
-- The certificates of the VPN server and of the NPS are always checked. There is no switch to turn this off.
-- Crypto binding ties the login to the TLS connection, so nobody in between can take it over.
-- A failed first login is not repeated, so a wrong password cannot lock the account.
-- The private key of the certificate is in your login keychain and marked as not exportable. The part
-  that runs as root never gets it: it asks the app for each signature. This protects against copying a
-  file, but not against somebody who controls your Mac while you are logged in.
-- The VPN password is only saved if you turn it on, and then in the Keychain. The password of the `.p12`
-  file is never saved.
-- The other settings are in `~/Library/Application Support/SSTP Connect`, readable only for you.
-- There is no local web server. The app and its parts talk over pipes and a private socket.
-- Only the part that creates the interface and the connection runs as root. It is started from the
-  app bundle, so whoever can change the app in `/Applications` could get root rights at the next connect.
-- Updates are signed. The app contains the public key and refuses everything else, also an old release
-  under a new number. Whoever has the private key or can change the workflows and secrets of the
-  repository can publish an update, so protect the GitHub account with two factors.
-- Use a separate certificate for the Mac, so that you can revoke it on its own.
-- `.gitignore` keeps certificates, keys and XML profiles out of the repository.
+The VPN part also works without the window, for example over SSH. It uses the settings of the app, but needs
+the certificate as a file, because root cannot use your Keychain.
+
+```bash
+cd "/Applications/SSTP Connect.app/Contents/MacOS"
+sudo P12_PASSWORD="..." ./sstpconnect connect ~/Library/"Application Support"/"SSTP Connect"/config.json ~/certificate.p12
+```
+
+For password logins, use `VPN_PASSWORD` and leave out the file. <kbd>Ctrl</kbd> <kbd>C</kbd> disconnects. A
+password that you type like this ends up in the history of your shell, so clear it afterwards.
+
+<details>
+<summary>Write the settings file by hand</summary>
+
+```json
+{
+  "server": "vpn.example.com",
+  "method": "peap-tls",
+  "username": "",
+  "serverNames": ["nps.example.com"],
+  "rootThumbprints": [],
+  "routes": ["10.0.0.0/8"],
+  "exclude": [],
+  "fullTunnel": false,
+  "classRoute": false,
+  "dnsServers": [],
+  "dnsSuffixes": ["corp.example.com"]
+}
+```
+
+`method` is `tls`, `peap-tls` or `peap-mschapv2`.
+
+</details>
+
+| Command | Action |
+| --- | --- |
+| `sstpconnect connect <settings> [certificate]` | Connect, needs `sudo` |
+| `sstpconnect update` | Install the latest release |
+| `sstpconnect version` | Show the version |
+
+## How it works
+
+The window is written in Swift, the VPN in Go. Three programs share the work, so that as little as possible
+runs as root:
+
+```mermaid
+flowchart LR
+    subgraph mac [Your Mac]
+        app["App<br>window and menu bar"]
+        key[("Keychain")]
+        agent["Agent<br>settings, updates"]
+        helper["Helper<br>runs as root"]
+        net["utun interface,<br>routes, DNS"]
+    end
+    app <-- signatures --> key
+    app <-- pipes --> agent
+    agent <-- private socket --> helper
+    helper --> net
+    helper <== "SSTP over TLS, port 443" ==> rras["RRAS<br>VPN server"]
+    rras <-- RADIUS --> nps["NPS<br>login server"]
+```
+
+When the app ends, its pipe to the agent closes. The agent then closes the socket, and the helper
+disconnects and cleans up. That is why nothing stays behind, even after a crash of the app.
+
+This is a login with a certificate inside PEAP:
+
+```mermaid
+sequenceDiagram
+    participant K as App and Keychain
+    participant H as Helper
+    participant R as RRAS
+    participant N as NPS
+    H->>R: TLS connection, start SSTP
+    H->>R: PPP: agree on EAP as login
+    R->>N: Passes the login on
+    H->>N: Outer TLS tunnel, check the NPS certificate
+    H->>N: Inner TLS login with your certificate
+    H->>K: Please sign this
+    K-->>H: Signature
+    N-->>H: Login accepted, crypto binding
+    H->>R: Proof that login and TLS belong together
+    R-->>H: IP address and DNS servers
+    Note over H: Create interface, routes and DNS
+```
+
+### What it changes on your Mac
+
+| Where | What | When |
+| --- | --- | --- |
+| `utun` interface and routes | The connection | While connected |
+| `/etc/resolver/<domain>` | DNS servers for the internal domains. Files of others are left alone | While connected |
+| `~/Library/Application Support/SSTP Connect` | Settings | Stays |
+| Login keychain | Certificate, private key, password if you want | Stays |
 
 ## Development
 
-    make            # list of all commands
-    make test       # automated tests, about half a minute
-    make test-slow  # also the detection of a dead server, about 2 minutes
-    make test-root  # real interface, routes and DNS of this Mac, asks for your password
-    make fuzz       # random data for the parsers
-    make zip        # app as a zip in dist/
+```bash
+make            # list of all commands
+make app        # build dist/SSTP Connect.app
+make test       # automated tests, about half a minute
+make test-slow  # also the detection of a dead server, about 2 minutes
+make test-root  # real interface, routes and DNS of this Mac, asks for your password
+make fuzz       # random data for the parsers
+```
 
-### Releases
-
-Once, to set it up:
-
-1. `make update-key` creates the key that signs releases. The private half goes to
-   `~/.sstp-connect-update-key.pem`. Keep a copy in your password manager: without it, installed apps
-   accept no more updates. Commit the public half, `source/update_key.pub`.
-2. Create the repository on GitHub and push. If it is not `eliasthecactus/sstp-connect`, change the name
-   in `Makefile`, `install.sh` and this file.
-3. `gh secret set UPDATE_KEY < ~/.sstp-connect-update-key.pem`
-
-For every release:
-
-1. Set `VERSION` in the `Makefile` and describe the changes in `CHANGELOG.md`. Commit.
-2. `git tag v0.3.0 && git push origin main v0.3.0`
-
-The workflow `release.yml` then tests, builds, signs and publishes. It stops if the tag, the `Makefile`
-and the changelog do not agree. `test.yml` runs the tests on macOS and Linux for every push to `main`
-and every pull request.
+[test.yml](.github/workflows/test.yml) runs the tests on macOS and Linux for every push to `main` and every
+pull request.
 
 ### Practice server
 
-To try the app without a real VPN, run `make test-server`. It writes a matching XML, a certificate
+You can try the app without a real VPN:
+
+```bash
+make test-server
+```
+
+This starts a server on your Mac that behaves like RRAS with NPS. It writes a matching profile, a certificate
 and a root CA to `build/test-server`. Load them in the app and connect.
 
-### How it is built
+### What is tested
 
-The window is written in Swift, the VPN in Go. The app starts `sstpconnect agent` as the same user, and
-the agent starts `sstpconnect helper` as root. When the app ends, the agent and the helper disconnect
-and clean up.
+- The real client against the practice server: all three login types, SHA-1 and SHA-256 crypto binding,
+  different packet sizes, refused logins, forged and untrusted servers, reconnecting.
+- Logins with a key that stays in the Keychain, and the Keychain code itself with a temporary keychain.
+- Real network interface, routes and DNS on macOS.
+- Updates and the install script with changed, unsigned and relabelled releases.
 
-| File in `app/` | Contents |
+The practice server is written from the Microsoft specifications [MS-SSTP] and [MS-PEAP]. It can therefore
+contain the same misunderstanding as the client. Only a real server shows that. If you connect to one, please
+[tell us](https://github.com/eliasthecactus/sstp-connect/issues) how it went.
+
+### Files
+
+<details>
+<summary>Window, in <code>app/</code></summary>
+
+| File | Contents |
 | --- | --- |
 | `App.swift`, `ContentView.swift` | Window, menus, icon in the menu bar |
 | `Model.swift` | State and actions of the window |
@@ -162,30 +484,64 @@ and clean up.
 | `Keychain.swift` | Certificates, signatures and password in the Keychain |
 | `tests/main.swift` | Tests of the Keychain code |
 
-| File in `source/` | Contents |
+</details>
+
+<details>
+<summary>VPN, in <code>source/</code></summary>
+
+| File | Contents |
 | --- | --- |
 | `main.go` | Start as agent, as root helper or from the command line |
 | `agent.go` | Requests of the app, settings file, start of the helper |
 | `signer.go` | Signatures with a key that stays in the Keychain |
 | `config.go` | Settings, checks, import of the XML |
 | `creds.go` | `.p12` file, checks of the NPS certificate |
-| `sstp.go` | SSTP over TLS, crypto binding ([MS-SSTP]) |
+| `sstp.go` | SSTP over TLS, crypto binding |
 | `session.go` | PPP (LCP and IPCP), keep-alive, reconnect |
-| `eap.go`, `mschap.go` | EAP-TLS, PEAP version 0 ([MS-PEAP]), MS-CHAPv2 |
+| `eap.go`, `mschap.go` | EAP-TLS, PEAP version 0, MS-CHAPv2 |
 | `update.go`, `update_key.pub` | Updates from GitHub releases, public key |
-| `os_darwin.go` | Interface (utun), routes and DNS on macOS |
+| `os_darwin.go` | Interface, routes and DNS on macOS |
 | `os_linux.go` | Only so that the tests also run on Linux |
-| `server_test.go` | Test server that behaves like RRAS with NPS |
+| `server_test.go` | The practice server |
 
-### What is tested
+</details>
 
-`make test` runs the real client against the test server: all three login types, with SHA-1 and
-SHA-256 crypto binding and different fragment sizes, refused logins, forged and untrusted servers,
-reconnecting, logins with a key that stays in the Keychain, and updates from a fake GitHub with
-changed and unsigned files. The Keychain code is tested with a temporary keychain.
+### Publish a release
 
-The test server is written from the Microsoft specifications.
-It can therefore contain the same misunderstanding as the client. Only a real server shows that.
+1. Set `VERSION` in the `Makefile` and describe the changes in `CHANGELOG.md`. Commit.
+2. Tag the commit and push it:
+
+   ```bash
+   git tag v0.4.0 && git push origin main v0.4.0
+   ```
+
+[release.yml](.github/workflows/release.yml) then tests, builds, signs and publishes. It stops if the tag, the
+`Makefile` and the changelog do not agree.
+
+<details>
+<summary>Publish releases from your own copy of this repository</summary>
+
+1. Delete `source/update_key.pub` and run `make update-key`. It creates a new key pair. The private half goes to
+   `~/.sstp-connect-update-key.pem`. Keep a copy in your password manager: without it, installed apps accept
+   no more updates. Commit the public half.
+2. Change the name of the repository in `Makefile`, `install.sh` and this file.
+3. Save the private half as a secret:
+
+   ```bash
+   gh secret set UPDATE_KEY < ~/.sstp-connect-update-key.pem
+   ```
+
+</details>
+
+`.gitignore` keeps certificates, keys and XML profiles out of the repository.
+
+## License
+
+No license has been chosen yet. You can read the code here, but without a license you have no general right to
+copy or change it. The included Go libraries have their own licenses, see
+[third_party](source/third_party/README.md) and the `LICENSE` files in `source/vendor`.
+
+This project has no connection to Microsoft or Apple. Windows, Intune and macOS are trademarks of their owners.
 
 [MS-SSTP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-sstp/c50ed240-56f3-4309-8e0c-1644898f0ea8
 [MS-PEAP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-peap/5308642b-90c9-4cc4-beec-fb367325c0f9

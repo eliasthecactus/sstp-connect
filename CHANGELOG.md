@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Two error messages named fields that have another name in the new app.
+
 ## 0.3.0 (26.12.2026)
 
 ### Added

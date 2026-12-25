@@ -7,7 +7,7 @@
 #   APP_DIR   where to install, default /Applications
 #   REPO      GitHub repository, default eliasthecactus/sstp-connect
 #
-# While the repository is private, the script needs the GitHub command line tool (gh), signed in.
+# For a private copy of the repository, the script needs the GitHub command line tool (gh), signed in.
 set -eu
 
 REPO=${REPO:-eliasthecactus/sstp-connect}

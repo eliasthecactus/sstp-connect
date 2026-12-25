@@ -221,7 +221,7 @@ func TestRefused(t *testing.T) {
 		"NPS name":               {MethodPEAPMSCHAP, "the login server is nps1.corp.test, nps1.corp.test, but only other.corp.test is allowed", 1, func(l *lab) { l.cfg.ServerNames = []string{"other.corp.test"} }},
 		"NPS name not set":       {MethodTLS, `calls itself "nps1.corp.test"`, 1, func(l *lab) { l.cfg.ServerNames = nil }},
 		"NPS thumbprint":         {MethodTLS, "does not come from the root CA named in the profile", 1, func(l *lab) { l.cfg.RootThumbprints = []string{strings.Repeat("ab", 20)} }},
-		"NPS from another CA":    {MethodPEAPMSCHAP, "is not trusted, add your root CA file", 1, func(l *lab) { l.nps = newCA(t, "Evil").server(t, "nps1.corp.test") }},
+		"NPS from another CA":    {MethodPEAPMSCHAP, "is not trusted, choose your internal root CA", 1, func(l *lab) { l.nps = newCA(t, "Evil").server(t, "nps1.corp.test") }},
 		"VPN from another CA":    {MethodPEAPMSCHAP, "failed to verify certificate", 0, func(l *lab) { l.cfg.CA = nil }},
 		"attacker in the middle": {MethodPEAPMSCHAP, "crypto binding check failed", 1, func(l *lab) { l.badMAC = true }},
 		"p12 password":           {MethodTLS, "wrong password for the certificate file", 0, func(l *lab) { l.cfg.P12Password = "x" }},

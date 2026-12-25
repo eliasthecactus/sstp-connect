@@ -54,7 +54,7 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 
 ## Features
 
-| | |
+| Feature | What it does |
 | --- | --- |
 | **Reads your Intune profile** | Takes server, login type, routes and DNS from the ProfileXML of the user tunnel. You can also fill in everything by hand. |
 | **Three login types** | EAP-TLS, PEAP with EAP-TLS, and PEAP with MS-CHAPv2. |

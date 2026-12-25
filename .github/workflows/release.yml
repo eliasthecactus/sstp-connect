@@ -1,0 +1,63 @@
+name: Release
+
+# To release: set VERSION in the Makefile, add the version to CHANGELOG.md, commit, then
+#   git tag v0.3.0 && git push origin main v0.3.0
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Compare the tag with the Makefile and the changelog
+        run: |
+          version=$(make -s version)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the Makefile says $version"; exit 1
+          fi
+          mkdir -p build
+          make -s notes > build/notes.md
+          if ! grep -q '[^[:space:]]' build/notes.md; then
+            echo "::error::CHANGELOG.md has no entry for $version"; exit 1
+          fi
+      - run: make test
+      - run: make test-root
+      - name: Build
+        run: make zip REPO="$GITHUB_REPOSITORY"
+      - name: Sign
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          if [ -z "$UPDATE_KEY" ]; then
+            echo "::error::The secret UPDATE_KEY is missing, see README.md"; exit 1
+          fi
+          umask 077
+          printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/update-key.pem"
+          make sign KEY="$RUNNER_TEMP/update-key.pem"
+          rm "$RUNNER_TEMP/update-key.pem"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "SSTP Connect ${GITHUB_REF_NAME#v}" --notes-file build/notes.md \
+            dist/SSTP-Connect-*.zip dist/SSTP-Connect-*.zip.sig

@@ -1,0 +1,473 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// lab is a server with its certificates and a client configuration that fits.
+type lab struct {
+	*testServer
+	ca  *testCA
+	cfg Config
+}
+
+const testUser, testPass = "test.user@corp.test", "Pässword1!"
+
+func newLab(t testing.TB, method string, change func(*lab)) *lab {
+	ca := newCA(t, "Corp Root CA")
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.cert)
+	l := &lab{ca: ca, testServer: &testServer{method: method, user: testUser, pass: testPass, nps: ca.server(t, "nps1.corp.test"), clientCA: pool, npsStyle: true}}
+	l.cfg = Config{Method: method, CA: ca.pem(), ServerNames: []string{"nps1.corp.test"}, Routes: []string{"198.18.0.0/16"}, DNSSuffixes: []string{"corp.test"}}
+	if method == MethodPEAPMSCHAP {
+		l.cfg.Username, l.cfg.Password = testUser, testPass
+	} else {
+		l.cfg.P12, l.cfg.P12Password = p12(t, ca.user(t, testUser), "secret"), "secret"
+	}
+	sstp := ca.server(t, "vpn.corp.test")
+	if change != nil {
+		change(l)
+	}
+	l.cfg.Server = startServer(t, l.testServer, sstp)
+	t.Cleanup(func() {
+		if p := l.problems(); p != "" {
+			t.Log("server:", p)
+		}
+	})
+	return l
+}
+
+type fakeTun struct {
+	in, out chan []byte
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (f *fakeTun) Read(p []byte) (int, error) {
+	select {
+	case b := <-f.in:
+		return copy(p, b), nil
+	case <-f.closed:
+		return 0, io.EOF
+	}
+}
+func (f *fakeTun) Write(p []byte) (int, error) {
+	select {
+	case f.out <- append([]byte(nil), p...):
+	case <-f.closed:
+	}
+	return len(p), nil
+}
+func (f *fakeTun) Close() error { f.once.Do(func() { close(f.closed) }); return nil }
+
+type client struct {
+	t      testing.TB
+	st     chan Status
+	tuns   chan *fakeTun
+	nets   chan netSettings
+	undone atomic.Int32
+	stop   context.CancelFunc
+	ended  chan struct{}
+}
+
+var realNet bool // use the real network interface, needs administrator rights
+
+func connect(t testing.TB, cfg Config) *client {
+	c := &client{t: t, st: make(chan Status, 1000), tuns: make(chan *fakeTun, 10), nets: make(chan netSettings, 10), ended: make(chan struct{})}
+	oldTun, oldNet := newTun, setupNet
+	if !realNet {
+		c.fakeNet()
+	}
+	var ctx context.Context
+	ctx, c.stop = context.WithCancel(context.Background())
+	go func() {
+		defer close(c.ended)
+		runVPN(ctx, &cfg, func(s Status) {
+			if s.Log != "" {
+				t.Log("client:", s.Log)
+			}
+			c.st <- s
+		})
+	}()
+	t.Cleanup(func() { c.stop(); <-c.ended; newTun, setupNet = oldTun, oldNet })
+	return c
+}
+
+func (c *client) fakeNet() {
+	newTun = func() (io.ReadWriteCloser, string, error) {
+		f := &fakeTun{in: make(chan []byte), out: make(chan []byte, 100), closed: make(chan struct{})}
+		c.tuns <- f
+		return f, "utun99", nil
+	}
+	setupNet = func(n netSettings, _ func(string, ...any)) (func(), error) {
+		c.nets <- n
+		return func() { c.undone.Add(1) }, nil
+	}
+}
+
+func (c *client) wait(state string) Status {
+	c.t.Helper()
+	timeout := time.After(70 * time.Second)
+	for {
+		select {
+		case s := <-c.st:
+			if s.State == state {
+				return s
+			}
+			if s.State == "disconnected" {
+				c.t.Fatalf("waiting for %s, but: %+v", state, s)
+			}
+		case <-timeout:
+			c.t.Fatal("timeout waiting for " + state)
+		}
+	}
+}
+
+func ping(seq byte, size int) []byte {
+	p := make([]byte, 28+size)
+	p[0], p[8], p[9] = 0x45, 64, 1
+	binary.BigEndian.PutUint16(p[2:], uint16(len(p)))
+	copy(p[12:], []byte{198, 18, 0, 77, 198, 18, 0, 1})
+	p[20], p[27] = 8, seq
+	for i := range size {
+		p[28+i] = byte(i) ^ seq
+	}
+	binary.BigEndian.PutUint16(p[10:], checksum(p[:20]))
+	binary.BigEndian.PutUint16(p[22:], checksum(p[20:]))
+	return p
+}
+
+func (c *client) pingAll(f *fakeTun) {
+	c.t.Helper()
+	for i, size := range []int{0, 1, 56, 1372} {
+		q := ping(byte(i), size)
+		f.in <- q
+		select {
+		case r := <-f.out:
+			if !bytes.Equal(r, reflect(q)) {
+				c.t.Fatalf("answer to ping with %d bytes: %x", size, r)
+			}
+		case <-time.After(5 * time.Second):
+			c.t.Fatalf("no answer to ping with %d bytes", size)
+		}
+	}
+}
+
+func TestLogin(t *testing.T) {
+	for _, m := range []string{MethodTLS, MethodPEAPTLS, MethodPEAPMSCHAP} {
+		for name, change := range map[string]func(*lab){
+			"nps":            nil,
+			"other server":   func(l *lab) { l.npsStyle = false },
+			"sha1 only":      func(l *lab) { l.hashes = 1 },
+			"tiny fragments": func(l *lab) { l.frag = 90 },
+			"big fragments":  func(l *lab) { l.frag = 4000 },
+		} {
+			t.Run(m+"/"+name, func(t *testing.T) {
+				l := newLab(t, m, change)
+				c := connect(t, l.cfg)
+				s := c.wait("connected")
+				if s.IP != "198.18.0.77" || !slices.Equal(s.DNS, []string{"198.18.0.53"}) {
+					t.Fatalf("%+v", s)
+				}
+				n := <-c.nets
+				if n.MTU != 1400 || n.Peer != netip.MustParseAddr("198.18.0.1") || n.Server != netip.MustParseAddr("127.0.0.1") || !slices.Equal(n.Routes, []string{"198.18.0.0/16"}) {
+					t.Fatalf("%+v", n)
+				}
+				f := <-c.tuns
+				c.pingAll(f)
+				c.stop()
+				<-c.ended
+				select {
+				case <-f.closed:
+				default:
+					t.Fatal("interface left open")
+				}
+				for i := 0; l.goodbye.Load() == 0 && i < 100; i++ {
+					time.Sleep(10 * time.Millisecond)
+				}
+				if p := l.problems(); p != "" || c.undone.Load() != 1 || l.goodbye.Load() != 1 {
+					t.Fatalf("server: %q, network undone %d times, clean disconnects %d", p, c.undone.Load(), l.goodbye.Load())
+				}
+			})
+		}
+	}
+}
+
+// Every failed login must end with a clear message and must not be tried again.
+func TestRefused(t *testing.T) {
+	for name, x := range map[string]struct {
+		method, want string
+		logins       int32
+		change       func(*lab)
+	}{
+		"wrong password":         {MethodPEAPMSCHAP, "wrong user name or password", 1, func(l *lab) { l.cfg.Password = "nope" }},
+		"certificate refused":    {MethodTLS, "TLS login failed: remote error", 1, func(l *lab) { l.clientCA = x509.NewCertPool() }},
+		"refused inside PEAP":    {MethodPEAPTLS, "TLS login failed: remote error", 1, func(l *lab) { l.clientCA = x509.NewCertPool() }},
+		"NPS name":               {MethodPEAPMSCHAP, "the login server is nps1.corp.test, nps1.corp.test, but only other.corp.test is allowed", 1, func(l *lab) { l.cfg.ServerNames = []string{"other.corp.test"} }},
+		"NPS name not set":       {MethodTLS, `calls itself "nps1.corp.test"`, 1, func(l *lab) { l.cfg.ServerNames = nil }},
+		"NPS thumbprint":         {MethodTLS, "does not come from the root CA named in the profile", 1, func(l *lab) { l.cfg.RootThumbprints = []string{strings.Repeat("ab", 20)} }},
+		"NPS from another CA":    {MethodPEAPMSCHAP, "is not trusted, add your root CA file", 1, func(l *lab) { l.nps = newCA(t, "Evil").server(t, "nps1.corp.test") }},
+		"VPN from another CA":    {MethodPEAPMSCHAP, "failed to verify certificate", 0, func(l *lab) { l.cfg.CA = nil }},
+		"attacker in the middle": {MethodPEAPMSCHAP, "crypto binding check failed", 1, func(l *lab) { l.badMAC = true }},
+		"p12 password":           {MethodTLS, "wrong password for the certificate file", 0, func(l *lab) { l.cfg.P12Password = "x" }},
+		"certificate expired": {MethodTLS, "your certificate is not valid now", 0, func(l *lab) {
+			l.cfg.P12 = p12(t, l.ca.issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "x"}, NotAfter: time.Now().Add(-time.Minute)}), "secret")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t, x.method, x.change)
+			c := connect(t, l.cfg)
+			s := c.wait("disconnected")
+			if !strings.Contains(s.Error, x.want) {
+				t.Fatalf("got %q, want %q", s.Error, x.want)
+			}
+			select {
+			case <-c.ended:
+			case <-time.After(5 * time.Second):
+				t.Fatal("client goes on after a refused login")
+			}
+			if n := l.logins.Load(); n != x.logins || len(c.tuns) != 0 {
+				t.Fatalf("%d logins, %d interfaces", n, len(c.tuns))
+			}
+		})
+	}
+}
+
+func TestReconnect(t *testing.T) {
+	l := newLab(t, MethodPEAPTLS, nil)
+	c := connect(t, l.cfg)
+	c.wait("connected")
+	c.pingAll(<-c.tuns)
+	l.dropAll()
+	if s := c.wait("retrying"); !strings.Contains(s.Error, "connection lost") {
+		t.Fatalf("%+v", s)
+	}
+	c.wait("connected")
+	c.pingAll(<-c.tuns)
+	if c.undone.Load() != 1 || l.logins.Load() != 2 || l.problems() != "" {
+		t.Fatal(c.undone.Load(), l.logins.Load(), l.problems())
+	}
+
+	// If the login stops working meanwhile, there is exactly one more try.
+	l.clientCA = x509.NewCertPool()
+	l.dropAll()
+	if s := c.wait("disconnected"); !strings.Contains(s.Error, "TLS login failed") {
+		t.Fatalf("%+v", s)
+	}
+	<-c.ended
+	if l.logins.Load() != 3 {
+		t.Fatal(l.logins.Load(), "logins")
+	}
+}
+
+// A server that keeps the connection open but no longer answers.
+func TestDeadServer(t *testing.T) {
+	if os.Getenv("SSTP_SLOW") == "" {
+		t.Skip("takes a minute, set SSTP_SLOW=1")
+	}
+	l := newLab(t, MethodPEAPMSCHAP, nil)
+	c := connect(t, l.cfg)
+	c.wait("connected")
+	time.Sleep(40 * time.Second) // longer than the echo interval: a healthy server keeps the connection
+	c.pingAll(<-c.tuns)
+	l.silent.Store(true)
+	start := time.Now()
+	if s := c.wait("retrying"); s.Error != "the server no longer answers" {
+		t.Fatalf("%+v", s)
+	}
+	if d := time.Since(start); d < 45*time.Second || d > 55*time.Second {
+		t.Fatal("noticed after", d)
+	}
+}
+
+func TestNoSSTPServer(t *testing.T) {
+	ca := newCA(t, "Corp Root CA")
+	for want, answer := range map[string]string{
+		"refused SSTP: HTTP/1.1 404 Not Found": "HTTP/1.1 404 Not Found\r\n\r\n",
+		"does not answer as an SSTP server":    "",
+	} {
+		ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{ca.server(t, "x.test")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			if c, err := ln.Accept(); err == nil {
+				c.Read(make([]byte, 1000))
+				io.WriteString(c, answer)
+				c.Close()
+			}
+		}()
+		c := connect(t, Config{Server: ln.Addr().String(), Method: MethodPEAPMSCHAP, Username: "u", Password: "p", CA: ca.pem()})
+		if s := c.wait("disconnected"); !strings.Contains(s.Error, want) {
+			t.Fatalf("%+v", s)
+		}
+		ln.Close()
+	}
+}
+
+func TestPlanRoutes(t *testing.T) {
+	ip := netip.MustParseAddr
+	for _, x := range []struct {
+		c    Config
+		ip   string
+		want string
+	}{
+		{Config{Routes: []string{"192.0.2.0/24"}}, "10.1.2.3", "192.0.2.0/24"},
+		{Config{ClassRoute: true}, "10.1.2.3", "10.0.0.0/8"},
+		{Config{ClassRoute: true}, "172.16.2.3", "172.16.0.0/16"},
+		{Config{ClassRoute: true}, "192.168.2.3", "192.168.2.0/24"},
+		{Config{ClassRoute: true, Routes: []string{"10.0.0.0/8"}}, "10.1.2.3", "10.0.0.0/8"},
+		{Config{Routes: []string{"0.0.0.0/0"}}, "10.1.2.3", "0.0.0.0/1 128.0.0.0/1"},
+		{Config{FullTunnel: true, Routes: []string{"10.0.0.0/8"}}, "10.1.2.3", "0.0.0.0/1 128.0.0.0/1"},
+	} {
+		if got := strings.Join(planRoutes(&x.c, ip(x.ip)), " "); got != x.want {
+			t.Errorf("%+v: %s", x, got)
+		}
+	}
+	if covers([]string{"10.0.0.0/8"}, ip("11.0.0.1")) || !covers([]string{"10.0.0.0/8", "128.0.0.0/1"}, ip("203.0.113.1")) {
+		t.Error("covers")
+	}
+}
+
+func TestCertificateFile(t *testing.T) {
+	ca := newCA(t, "Corp Root CA")
+	u := ca.user(t, testUser)
+	try := func(b []byte) (*credentials, error) {
+		return loadCredentials(&Config{Method: MethodTLS, P12: b, P12Password: "x"})
+	}
+	cr, err := try(p12(t, u, "x", ca.cert))
+	if err != nil || cr.identity != testUser || len(cr.cert.Certificate) != 1 {
+		t.Fatal(err, cr)
+	}
+	swapped := tls.Certificate{PrivateKey: u.PrivateKey, Leaf: ca.cert} // the CA certificate comes first in the file
+	if cr, err = try(p12(t, swapped, "x", u.Leaf)); err != nil || cr.identity != testUser || cr.cert.Leaf != nil && !cr.cert.Leaf.Equal(u.Leaf) {
+		t.Fatal(err, cr)
+	}
+	if _, err = try(p12(t, swapped, "x")); err == nil || !strings.Contains(err.Error(), "no certificate that belongs to its private key") {
+		t.Fatal(err)
+	}
+	if _, err = try([]byte("hello")); err == nil {
+		t.Fatal("accepted garbage")
+	}
+}
+
+func TestNameRules(t *testing.T) {
+	for _, x := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"nps1.corp.test", "NPS1.corp.test", true},
+		{"nps1.corp.test", "nps1xcorp.test", false}, // a plain name is not a pattern
+		{`nps\d\.corp\.test`, "nps2.corp.test", true},
+		{`.*\.corp\.test`, "a.corp.test.evil.example", false},
+		{`(`, "(x", false},
+	} {
+		if nameMatches(x.pattern, x.name) != x.want {
+			t.Errorf("%+v", x)
+		}
+	}
+	// A certificate without any name must be an error, not a crash.
+	ca := newCA(t, "Corp Root CA")
+	c := ca.issue(t, &x509.Certificate{})
+	cr := &credentials{roots: x509.NewCertPool()}
+	cr.roots.AddCert(ca.cert)
+	if err := cr.verifyNPS(&Config{}, []*x509.Certificate{c.Leaf}); err == nil || !strings.Contains(err.Error(), "contains no name") {
+		t.Error(err)
+	}
+}
+
+func BenchmarkTunnel(b *testing.B) {
+	l := newLab(b, MethodPEAPMSCHAP, nil)
+	c := connect(b, l.cfg)
+	c.wait("connected")
+	f := <-c.tuns
+	q := ping(1, 1372)
+	b.SetBytes(int64(2 * len(q)))
+	b.ResetTimer()
+	go func() {
+		for range b.N {
+			f.in <- q
+		}
+	}()
+	for range b.N {
+		<-f.out
+	}
+}
+
+// ---------- hostile input: nothing the server or a file contains may crash the client ----------
+
+type nullConn struct{ net.Conn }
+
+func (nullConn) Write(p []byte) (int, error)      { return len(p), nil }
+func (nullConn) SetWriteDeadline(time.Time) error { return nil }
+func (nullConn) Close() error                     { return nil }
+func (nullConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443}
+}
+
+func FuzzFrame(f *testing.F) {
+	for _, s := range []string{"\xff\x03\xc0\x21\x01\x01\x00\x08\x03\x04\xc2\x27", "\xc0\x21\x03\x00\x00\x08\x01\x04\x05\x78", "\x80\x21\x01\x01\x00\x0a\x03\x06\x0a\x00\x00\x01",
+		"\x80\x21\x03\x01\x00\x0a\x03\x06\x0a\x00\x00\x02", "\x80\xfd\x01\x01\x00\x04", "\xc2\x27\x01\x01\x00\x05\x01", "\x00\x21\x45\x00"} {
+		f.Add([]byte(s), []byte(s), true)
+	}
+	newTun = func() (io.ReadWriteCloser, string, error) {
+		return &fakeTun{in: make(chan []byte), out: make(chan []byte, 100), closed: make(chan struct{})}, "utun99", nil
+	}
+	setupNet = func(netSettings, func(string, ...any)) (func(), error) { return func() {}, nil }
+	f.Fuzz(func(t *testing.T, a, b []byte, authed bool) {
+		cfg := &Config{Method: MethodPEAPMSCHAP}
+		s := &session{cfg: cfg, creds: &credentials{identity: "u"}, report: func(Status) {}, conn: &sstpConn{c: nullConn{}, certs: [][]byte{{1}}}, authed: authed, mtu: maxMTU}
+		s.start()
+		s.sendReq(s.lcp)
+		s.sendReq(s.ipcp)
+		s.frame(a)
+		s.frame(b)
+		s.conn.parseAck(a)
+		statusText(a)
+		s.eap.close()
+		if s.tun != nil {
+			s.tun.Close()
+		}
+	})
+}
+
+func FuzzInnerPEAP(f *testing.F) {
+	for _, s := range []string{"\x01", "\x01\x01\x00\x05\x01", "\x01\x01\x00\x10\xfe\x00\x01\x37\x00\x00\x00\x22\x00\x00\x00\x01", "\x1a\x01\x01\x00\x18\x10aaaaaaaaaaaaaaaaNPS", "\x01\x01\x00\x0b\x21\x80\x03\x00\x02\x00\x01"} {
+		f.Add([]byte(s), []byte(s))
+	}
+	f.Fuzz(func(t *testing.T, a, b []byte) {
+		e := newEAPPeer(&Config{Method: MethodPEAPMSCHAP, Password: "p"}, &credentials{identity: "u"}, func(string, ...any) {})
+		e.outer = &tlsLayer{keys: make([]byte, 128)}
+		for _, x := range [][]byte{a, b} {
+			if len(x) > 0 {
+				e.peapInner(x)
+			}
+		}
+		if e.ready && !e.chap.ok {
+			t.Fatal("login counted without a proven password")
+		}
+	})
+}
+
+func FuzzImport(f *testing.F) {
+	f.Add([]byte(profile))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		var c Config
+		importXML(b, &c)
+	})
+}

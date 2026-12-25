@@ -1,0 +1,40 @@
+# Changelog
+
+## 0.3.0
+
+### Added
+
+- Updates from GitHub releases, on the settings page and with `sstpconnect update`. Only signed releases
+  are installed.
+- `install.sh` installs the latest release or updates to it.
+- GitHub workflows that test every change and publish a release for every version tag.
+
+## 0.2.0 (25.12.2026)
+
+### Fixed
+
+- PEAP logins with NPS on Windows Server 2008 R2 and later: the client answered the capabilities
+  request of the server with the user name. It now sends the answer from the specification.
+- Connecting failed with "no default gateway found" if another VPN was already the default route.
+- A `.p12` file that lists the CA certificate first was read wrongly.
+- An IPv6 DNS server in the XML stopped the whole import. It is now skipped with a note.
+- The route `0.0.0.0/0` had no effect, because macOS already has a default route.
+- A login server certificate without any name crashed the program.
+- If sending failed while data still came in, the connection hung instead of reconnecting.
+- The command line version ended with an error code even if it had reconnected.
+- Less work for every packet that is sent.
+
+### Changed
+
+- The app now contains one program for Apple silicon and Intel instead of a start script, and is signed
+  locally.
+- The Go modules can be updated again. `go.mod` pointed to folders that did not exist.
+
+### Added
+
+- README, changelog, `.gitignore`, `Makefile`.
+- Test server and tests for the whole connection, for bad input and for the macOS network settings.
+
+## 0.1
+
+- First version.

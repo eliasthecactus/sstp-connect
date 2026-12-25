@@ -1,0 +1,3 @@
+* text=auto eol=lf
+source/vendor/**      linguist-vendored
+source/third_party/** linguist-vendored

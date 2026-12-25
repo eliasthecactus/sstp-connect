@@ -1,0 +1,25 @@
+# Built files
+/build/
+/dist/
+*.app/
+*.test
+*.out
+*.prof
+
+# macOS and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Never commit: certificates, keys, VPN profiles and saved settings
+*.p12
+*.pfx
+*.key
+*.pem
+*.cer
+*.crt
+*.der
+*.xml
+config.json
+.env

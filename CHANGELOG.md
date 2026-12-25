@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- SSTP Connect is now available under the MIT license.
+
 ### Fixed
 
 - Two error messages named fields that have another name in the new app.

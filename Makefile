@@ -30,6 +30,7 @@ app: ## Build dist/SSTP Connect.app for Apple silicon and Intel
 	lipo -create -output "$(APP)/Contents/MacOS/sstpconnect" build/sstpconnect-arm64 build/sstpconnect-amd64
 	lipo -create -output "$(APP)/Contents/MacOS/SSTP Connect" build/window-arm64 build/window-x86_64
 	cp packaging/AppIcon.icns "$(APP)/Contents/Resources/"
+	cp LICENSE "$(APP)/Contents/Resources/licenses/sstp-connect.txt"
 	sed 's/VERSION/$(VERSION)/' packaging/Info.plist > "$(APP)/Contents/Info.plist"
 	cp source/vendor/golang.org/x/crypto/LICENSE "$(APP)/Contents/Resources/licenses/golang-x.txt"
 	cp source/vendor/software.sslmate.com/src/go-pkcs12/LICENSE "$(APP)/Contents/Resources/licenses/go-pkcs12.txt"

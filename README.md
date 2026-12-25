@@ -14,6 +14,7 @@
   <a href="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml"><img src="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon%20and%20Intel-lightgrey" alt="Apple silicon and Intel">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 <p align="center">
@@ -537,8 +538,8 @@ contain the same misunderstanding as the client. Only a real server shows that. 
 
 ## License
 
-No license has been chosen yet. You can read the code here, but without a license you have no general right to
-copy or change it. The included Go libraries have their own licenses, see
+[MIT](LICENSE): you may use, change and share SSTP Connect freely, as long as you keep the copyright notice.
+There is no warranty. The included Go libraries have their own licenses, see
 [third_party](source/third_party/README.md) and the `LICENSE` files in `source/vendor`.
 
 This project has no connection to Microsoft or Apple. Windows, Intune and macOS are trademarks of their owners.

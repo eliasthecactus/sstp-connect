@@ -385,20 +385,20 @@ The window is written in Swift, the VPN in Go. Three programs share the work, so
 runs as root:
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph mac [Your Mac]
-        app["App<br>window and menu bar"]
         key[("Keychain")]
-        agent["Agent<br>settings, updates"]
-        helper["Helper<br>runs as root"]
-        net["utun interface,<br>routes, DNS"]
+        app["<b>App</b><br>window and menu bar"]
+        agent["<b>Agent</b><br>settings and updates"]
+        helper["<b>Helper</b><br>runs as root"]
+        net["utun interface, routes, DNS"]
     end
     app <-- signatures --> key
     app <-- pipes --> agent
     agent <-- private socket --> helper
     helper --> net
-    helper <== "SSTP over TLS, port 443" ==> rras["RRAS<br>VPN server"]
-    rras <-- RADIUS --> nps["NPS<br>login server"]
+    helper <== "SSTP over TLS, port 443" ==> rras["<b>RRAS</b><br>VPN server"]
+    rras <-- RADIUS --> nps["<b>NPS</b><br>login server"]
 ```
 
 When the app ends, its pipe to the agent closes. The agent then closes the socket, and the helper

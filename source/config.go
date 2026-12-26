@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -37,8 +38,12 @@ type Config struct {
 	ClassRoute      bool      `json:"classRoute"`
 	DNSServers      []string  `json:"dnsServers"`
 	DNSSuffixes     []string  `json:"dnsSuffixes"`
-	DNSRules        []DNSRule `json:"dnsRules"` // domains with other servers than DNSServers
-	Identity        string    `json:"identity"` // fingerprint of the certificate in the Keychain, only used by the app
+	DNSRules        []DNSRule `json:"dnsRules"`       // domains with other servers than DNSServers
+	SearchDomains   []string  `json:"searchDomains"`  // are added to short names
+	Proxy           string    `json:"proxy"`          // for the Mac while connected: name:port or a PAC file
+	RequireBinding  bool      `json:"requireBinding"` // refuse PEAP servers without crypto binding
+	AutoConnect     bool      `json:"autoConnect"`    // only used by the app
+	Identity        string    `json:"identity"`       // fingerprint of the certificate in the Keychain, only used by the app
 	SavePassword    bool      `json:"savePassword"`
 	CA              []byte    `json:"ca"`
 	CAName          string    `json:"caName"`
@@ -53,11 +58,50 @@ type Config struct {
 
 var domainRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9])?)*$`)
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
+var proxyRe = regexp.MustCompile(`^[A-Za-z0-9.-]+:[0-9]{1,5}$`)
+var pacRe = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~/?=&%+,;:@-]*$`)
+
+// tidy removes what nobody sees, but what comes along when text is copied, for example out of the
+// certificate window of Windows.
+func tidy(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cf) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+// splitNames separates names at commas and semicolons, but not inside the brackets of a regular
+// expression such as nps\d{1,2}.
+func splitNames(in []string) []string {
+	var out []string
+	for _, s := range in {
+		depth, start, escaped := 0, 0, false
+		for i, r := range s {
+			switch {
+			case escaped:
+				escaped = false
+			case r == '\\':
+				escaped = true
+			case strings.ContainsRune("([{", r):
+				depth++
+			case strings.ContainsRune(")]}", r):
+				depth--
+			case (r == ',' || r == ';') && depth <= 0:
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+		out = append(out, s[start:])
+	}
+	return out
+}
 
 func clean(in []string, f func(string) string) []string {
 	out, seen := []string{}, map[string]bool{}
 	for _, s := range in {
-		if s = f(strings.TrimSpace(s)); s != "" && !seen[s] {
+		if s = f(tidy(s)); s != "" && !seen[s] {
 			seen[s] = true
 			out = append(out, s)
 		}
@@ -79,7 +123,7 @@ func addRule(rules []DNSRule, domain string, servers []string) []DNSRule {
 
 // normalize validates everything that later reaches commands or file names.
 func (c *Config) normalize() error {
-	c.Server = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(c.Server), "https://"), "/")
+	c.Server = strings.TrimSuffix(strings.TrimPrefix(tidy(c.Server), "https://"), "/")
 	if !hostRe.MatchString(c.Server) {
 		return errors.New("enter a valid VPN server name")
 	}
@@ -90,9 +134,14 @@ func (c *Config) normalize() error {
 	}
 	same := func(s string) string { return s }
 	lower := func(s string) string { return strings.Trim(strings.ToLower(s), ".") }
-	c.ServerNames = clean(c.ServerNames, same)
+	c.ServerNames = clean(splitNames(c.ServerNames), same)
 	c.RootThumbprints = clean(c.RootThumbprints, func(s string) string {
-		return strings.ToLower(strings.NewReplacer(" ", "", ":", "").Replace(s))
+		return strings.ToLower(strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) || r == ':' || r == '-' {
+				return -1
+			}
+			return r
+		}, s))
 	})
 	for _, t := range c.RootThumbprints {
 		if b, err := hex.DecodeString(t); err != nil || len(b) != 20 {
@@ -100,10 +149,11 @@ func (c *Config) normalize() error {
 		}
 	}
 	c.DNSSuffixes = clean(c.DNSSuffixes, lower)
+	c.SearchDomains = clean(c.SearchDomains, lower)
 	c.DNSServers = clean(c.DNSServers, same)
 	rules := []DNSRule{}
 	for _, r := range c.DNSRules {
-		d, servers := lower(strings.TrimSpace(r.Domain)), clean(r.Servers, same)
+		d, servers := lower(tidy(r.Domain)), clean(r.Servers, same)
 		switch {
 		case d == "" && len(servers) == 0: // an empty line in the window
 			continue
@@ -115,7 +165,7 @@ func (c *Config) normalize() error {
 		rules = addRule(rules, d, servers)
 	}
 	c.DNSRules = rules
-	domains, servers := slices.Clone(c.DNSSuffixes), slices.Clone(c.DNSServers)
+	domains, servers := slices.Concat(c.DNSSuffixes, c.SearchDomains), slices.Clone(c.DNSServers)
 	for _, r := range rules {
 		domains, servers = append(domains, r.Domain), append(servers, r.Servers...)
 	}
@@ -144,6 +194,12 @@ func (c *Config) normalize() error {
 			}
 			(*l)[i] = p.Masked().String()
 		}
+	}
+	c.Proxy = tidy(c.Proxy)
+	if short := strings.TrimSuffix(strings.TrimPrefix(c.Proxy, "http://"), "/"); proxyRe.MatchString(short) {
+		c.Proxy = short
+	} else if c.Proxy != "" && !pacRe.MatchString(c.Proxy) {
+		return fmt.Errorf("%q is not a valid proxy, use for example proxy.example.com:8080 or the address of a PAC file", c.Proxy)
 	}
 	return nil
 }
@@ -252,7 +308,7 @@ func importXML(b []byte, c *Config) (notes []string, err error) {
 		}
 		c.FullTunnel = strings.EqualFold(root.get("RoutingPolicyType"), "ForceTunnel")
 		c.ClassRoute = !strings.EqualFold(root.get("DisableClassBasedDefaultRoute"), "true")
-		c.Routes, c.Exclude, c.DNSSuffixes, c.DNSServers, c.DNSRules = nil, nil, nil, nil, nil
+		c.Routes, c.Exclude, c.DNSSuffixes, c.DNSServers, c.DNSRules, c.SearchDomains, c.Proxy = nil, nil, nil, nil, nil, nil, ""
 		for _, r := range root.all("Route") {
 			addr := r.get("Address")
 			if strings.Contains(addr, ":") {
@@ -267,8 +323,17 @@ func importXML(b []byte, c *Config) (notes []string, err error) {
 			}
 		}
 		c.DNSSuffixes = append(c.DNSSuffixes, split(root.get("DnsSuffix"))...)
+		c.SearchDomains = split(root.get("DnsSuffix"))
+		for _, p := range root.all("Proxy") {
+			if c.Proxy = p.get("AutoConfigUrl"); c.Proxy == "" {
+				c.Proxy = p.get("Server")
+			}
+		}
 		var rules []DNSRule
 		for _, d := range root.all("DomainNameInformation") {
+			if d.get("WebProxyServers") != "" {
+				notes = append(notes, "The proxy only for "+d.get("DomainName")+" was skipped.")
+			}
 			var srv []string
 			v6 := false
 			for _, a := range split(d.get("DnsServers")) {
@@ -348,9 +413,14 @@ func importXML(b []byte, c *Config) (notes []string, err error) {
 		for _, n := range eap.all("TrustedRootCA") {
 			c.RootThumbprints = append(c.RootThumbprints, n.text)
 		}
+		if v := eap.get("RequireCryptoBinding"); v != "" {
+			c.RequireBinding = strings.EqualFold(v, "true")
+		}
 	}
 	if c.Server != "" && c.Method != "" {
-		return notes, c.normalize()
+		if err := c.normalize(); err != nil { // one wrong value must not lose all the others
+			notes = append(notes, "Please correct this before you connect: "+err.Error()+".")
+		}
 	}
 	return notes, nil
 }

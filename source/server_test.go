@@ -123,7 +123,10 @@ type testServer struct {
 	mu         sync.Mutex
 	conns      []net.Conn
 	errs       []string
-	silent     atomic.Bool // stop answering, but keep the connection open
+	silent     atomic.Bool   // stop answering, but keep the connection open
+	cutLogins  atomic.Int32  // drop this many connections in the middle of the login
+	noBinding  bool          // no PEAP crypto binding, like some RADIUS servers
+	approval   time.Duration // wait before the login is accepted, like for an approval on a phone
 }
 
 type srvError string
@@ -430,6 +433,10 @@ func (c *srvConn) login() []byte {
 		}
 		return x.msk()
 	}
+	if c.cutLogins.Load() > 0 {
+		c.cutLogins.Add(-1)
+		panic(io.EOF)
+	}
 	outer := c.handshake(c.eap, 25, false, c.frag)
 	if outer == nil {
 		return nil
@@ -481,6 +488,12 @@ func (c *srvConn) login() []byte {
 	copy(binding[40:], mac(sha1.New, cmk, binding[:40], make([]byte, 20), []byte{25}))
 	if c.badMAC {
 		binding[41] ^= 1
+	}
+	time.Sleep(c.approval)
+	if c.noBinding {
+		r = inner(eapHdr(1, 9, []byte{33, 0x80, 3, 0, 2, 0, 1}))
+		check(bytes.Equal(r, eapHdr(2, 9, []byte{33, 0x80, 3, 0, 2, 0, 1})), "result %x", r)
+		return outer.msk()
 	}
 	r = inner(eapHdr(1, 9, append([]byte{33, 0x80, 3, 0, 2, 0, 1}, binding...)))
 	check(len(r) == 4+1+6+60 && r[0] == 2 && r[1] == 9 && bytes.Equal(r[4:11], []byte{33, 0x80, 3, 0, 2, 0, 1}), "result %x", r)

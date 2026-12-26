@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.0 (26.12.2026)
+
+### Added
+
+- Connecting needs no administrator password any more. macOS asks for it once, to install a small helper,
+  and once more after an update.
+- Short names: `intranet` also finds `intranet.corp.example.com`. Load your profile again, or fill in
+  **Domains for short names**.
+- After sleep or a change of the network, a dead connection is noticed within about 10 seconds.
+- A notification if the VPN ends for good while you use another app.
+- The app can open at login and connect by itself.
+- The proxy from the profile is used while connected. The VPN server is also reached through the HTTPS proxy
+  of the Mac, if one is set.
+- More time to approve a login on a phone (MFA), with a hint in the window.
+- The app looks for updates once a day, not only when it opens.
+- `sstpconnect uninstall` and a button in the app remove the helper.
+
+### Changed
+
+- PEAP logins without crypto binding are refused. NPS always sends it. For other servers, there is a switch, and
+  `RequireCryptoBinding` in the profile is respected.
+- DNS settings are no longer files in `/etc/resolver`. macOS removes them by itself, also after a crash.
+
+### Fixed
+
+- If your own network or another VPN used the same route, it was deleted when you disconnected. Now it is left
+  alone, and the app tells you that this network does not go through the VPN.
+- If the network went away during a new login, the app did not connect again.
+- Unfinished settings were lost when the app was closed.
+- Disconnecting took up to 45 seconds while macOS asked for the key in the Keychain.
+- An old error message stayed in the window after disconnecting.
+- A comma in a regular expression under **Server names** split it in two.
+- One wrong value or an invisible character stopped the import of a whole profile.
+
 ## 0.4.0 (26.12.2026)
 
 ### Added

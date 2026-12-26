@@ -57,6 +57,7 @@ struct ContentView: View {
             TabView {
                 LoginTab().tabItem { Text("Login") }
                 NetworkTab().tabItem { Text("Network") }
+                GeneralTab().tabItem { Text("General") }
                 LogTab().tabItem { Text("Log") }
             }
             .padding(12)
@@ -107,6 +108,9 @@ private struct Header: View {
             if let problem = model.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).textSelection(.enabled)
             }
+            ForEach(model.status.warnings ?? [], id: \.self) {
+                Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+            }
             if let note = model.note {
                 Label(note, systemImage: "info.circle").foregroundStyle(.secondary)
             }
@@ -140,7 +144,7 @@ private struct LoginTab: View {
                 Button("Load Intune Profile…") { model.importProfile() }
             }
             Section("Check of the login server (NPS)") {
-                ListField("Server names", $model.config.serverNames, "nps.example.com")
+                ListField("Server names", $model.config.serverNames, "nps.example.com", separators: "\n") // a comma can be part of a regular expression
                 ListField("Root CA thumbprints", $model.config.rootThumbprints, "optional")
                 LabeledContent("Internal root CA") {
                     if !model.config.caName.isEmpty {
@@ -150,6 +154,10 @@ private struct LoginTab: View {
                     Button("Choose…") { model.importCA() }
                 }
                 .help("Only needed if this Mac does not trust the CA yet")
+                if model.config.method != "tls" {
+                    Toggle("Require crypto binding", isOn: $model.config.requireBinding)
+                        .help("Protects PEAP logins against interception. NPS always supports it")
+                }
             }
         }
         .formStyle(.grouped)
@@ -198,6 +206,8 @@ private struct NetworkTab: View {
             Section("DNS") {
                 ListField("Internal domains", $model.config.dnsSuffixes, "corp.example.com")
                 ListField("DNS servers", $model.config.dnsServers, "from the VPN server")
+                ListField("Domains for short names", $model.config.searchDomains, "corp.example.com")
+                    .help("With corp.example.com, the name intranet also finds intranet.corp.example.com")
             }
             Section {
                 ForEach(model.config.dnsRules ?? []) { DNSRuleRow(rule: $0) }
@@ -208,9 +218,39 @@ private struct NetworkTab: View {
                 Text("Like the rules in the NRPT of Windows. If several domains fit a name, the longest one counts.")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
+            Section("Proxy") {
+                Field(label: "Proxy while connected", text: $model.config.proxy, hint: "none")
+                    .help("For example proxy.example.com:8080, or the address of a PAC file")
+            }
         }
         .formStyle(.grouped)
         .disabled(model.busy)
+    }
+}
+
+private struct GeneralTab: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        Form {
+            Section("Start") {
+                Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
+                Toggle("Connect when the app opens", isOn: $model.config.autoConnect)
+                    .onChange(of: model.config.autoConnect) { _ in Task { await model.saveIfChanged() } }
+            }
+            Section {
+                LabeledContent(model.helper ? "Installed" : "Not installed yet") {
+                    Button("Remove…") { model.removeHelper() }.disabled(!model.helper || model.busy)
+                }
+            } header: {
+                Text("Helper with administrator rights")
+            } footer: {
+                Text(model.helper ? "Connecting needs no administrator password. After an update of the app, macOS asks for it once."
+                    : "macOS asks for the administrator password at the next connection. After that, connecting needs no password.")
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 
@@ -248,10 +288,12 @@ private struct DNSRuleRow: View {
 private struct ListField: View {
     let label: String
     let hint: String
+    let separators: String
     @Binding var list: [String]?
 
-    init(_ label: String, _ list: Binding<[String]?>, _ hint: String) {
+    init(_ label: String, _ list: Binding<[String]?>, _ hint: String, separators: String = "\n,;") {
         self.label = label
+        self.separators = separators
         self.hint = hint
         _list = list
     }
@@ -259,7 +301,7 @@ private struct ListField: View {
     var body: some View {
         Field(label: label, text: Binding(
             get: { (list ?? []).joined(separator: "\n") },
-            set: { list = $0.isEmpty ? [] : $0.components(separatedBy: CharacterSet(charactersIn: "\n,;")) }
+            set: { list = $0.isEmpty ? [] : $0.components(separatedBy: CharacterSet(charactersIn: separators)) }
         ), hint: hint, axis: .vertical)
             .lineLimit(1...8)
             .help("Separate several entries with a comma")

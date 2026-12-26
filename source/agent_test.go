@@ -40,15 +40,22 @@ func newWindow(t testing.TB) *fakeWindow {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	w := &fakeWindow{t: t, in: inW, dir: t.TempDir(), ended: make(chan struct{}), open: map[int]chan event{}, states: make(chan Status, 1000)}
-	oldStart, oldUID := startHelper, helperUID
-	helperUID = uint32(os.Getuid())
-	startHelper = func(_ context.Context, sock string) error { // without administrator rights
-		c, err := net.Dial("unix", sock)
-		if err != nil {
-			return err
-		}
-		return runHelper(c)
+	oldOpen := openHelper
+	sock := filepath.Join(shortDir(t), "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
 	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go runHelper(c)
+		}
+	}()
+	openHelper = func(context.Context, func()) (net.Conn, error) { return net.Dial("unix", sock) } // without administrator rights
 	a := newAgent(w.dir, outW)
 	go func() { a.run(inR); outW.Close(); close(w.ended) }()
 	go func() {
@@ -81,8 +88,18 @@ func newWindow(t testing.TB) *fakeWindow {
 			}
 		}
 	}()
-	t.Cleanup(func() { inW.Close(); <-w.ended; startHelper, helperUID = oldStart, oldUID })
+	t.Cleanup(func() { inW.Close(); <-w.ended; l.Close(); openHelper = oldOpen })
 	return w
+}
+
+// shortDir makes a folder for a socket, whose path must not be long.
+func shortDir(t testing.TB) string {
+	dir, err := os.MkdirTemp("/tmp", "sstp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }
 
 func (w *fakeWindow) send(v any) {
@@ -208,6 +225,17 @@ func TestAgentKeychainLogin(t *testing.T) {
 				t.Errorf("%+v", s)
 			}
 
+			// The user gives up while macOS still asks about the key.
+			asked, answer := make(chan bool, 1), make(chan bool)
+			defer close(answer)
+			w.sign = func(signRequest) ([]byte, error) { asked <- true; <-answer; return nil, errors.New("too late") }
+			w.ask("connect", map[string]any{"config": cfg})
+			<-asked
+			start := time.Now()
+			w.ask("disconnect", nil)
+			if s := w.wait("disconnected"); s.Error != "" || time.Since(start) > 3*time.Second {
+				t.Errorf("%+v after %v", s, time.Since(start))
+			}
 			if p := l.problems(); p != "" {
 				t.Log("server:", p)
 			}
@@ -244,8 +272,19 @@ func TestAgentSettings(t *testing.T) {
 	if err != nil || r["config"].(map[string]any)["method"] != MethodPEAPTLS || r["version"] != version {
 		t.Fatal(r, err)
 	}
-	if _, err := w.ask("save", map[string]any{"config": Config{Server: "a b", Method: MethodTLS}}); err == nil || !strings.Contains(err.Error(), "valid VPN server") {
+	// Unfinished settings are kept, but nobody can connect with them.
+	draft := Config{Method: MethodTLS, Identity: "abc", Routes: []string{"10.0.0.0/8"}, DNSRules: []DNSRule{{"lab.corp.test", nil}}}
+	if r, err := w.ask("save", map[string]any{"config": draft}); err != nil || r["identity"] != "abc" {
+		t.Fatal(r, err)
+	}
+	if a := newAgent(w.dir, io.Discard); a.cfg.Identity != "abc" || len(a.cfg.DNSRules) != 1 || a.cfg.DNSRules[0].Domain != "lab.corp.test" {
+		t.Errorf("unfinished settings were lost: %+v", a.cfg)
+	}
+	if _, err := w.ask("connect", map[string]any{"config": draft}); err == nil || !strings.Contains(err.Error(), "valid VPN server") {
 		t.Fatal(err)
+	}
+	if !newAgent(t.TempDir(), io.Discard).cfg.RequireBinding {
+		t.Error("crypto binding is not required by default")
 	}
 	r, err = w.ask("save", map[string]any{"config": Config{Server: " vpn.corp.test ", Method: MethodPEAPMSCHAP, Identity: "abc", Password: "SECRET1", P12Password: "SECRET2", P12: []byte("SECRET3"), Certs: [][]byte{[]byte("SECRET4")}}})
 	if err != nil || r["server"] != "vpn.corp.test" || r["identity"] != "abc" {
@@ -270,6 +309,14 @@ func TestAgentSettings(t *testing.T) {
 	}
 	if s := w.wait("disconnected"); !strings.Contains(s.Error, "cannot reach 127.0.0.1:1") {
 		t.Errorf("%+v", s)
+	}
+	// The window may connect again as soon as it hears that the connection has ended.
+	if _, err := w.ask("connect", map[string]any{"config": Config{Server: "127.0.0.1:1", Method: MethodPEAPMSCHAP, Username: "u", Password: "p"}}); err != nil {
+		t.Error(err)
+	}
+	w.wait("disconnected")
+	if _, err := w.ask("check", nil); err != nil {
+		t.Error(err)
 	}
 }
 

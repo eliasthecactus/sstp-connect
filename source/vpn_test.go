@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"slices"
@@ -34,7 +36,7 @@ func newLab(t testing.TB, method string, change func(*lab)) *lab {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.cert)
 	l := &lab{ca: ca, testServer: &testServer{method: method, user: testUser, pass: testPass, nps: ca.server(t, "nps1.corp.test"), clientCA: pool, npsStyle: true}}
-	l.cfg = Config{Method: method, CA: ca.pem(), ServerNames: []string{"nps1.corp.test"}, Routes: []string{"198.18.0.0/16"}, DNSSuffixes: []string{"corp.test", "lab.corp.test"}, DNSRules: []DNSRule{{".Lab.corp.test", []string{"198.18.0.54"}}}}
+	l.cfg = Config{Method: method, CA: ca.pem(), ServerNames: []string{"nps1.corp.test"}, Routes: []string{"198.18.0.0/16"}, DNSSuffixes: []string{"corp.test", "lab.corp.test"}, DNSRules: []DNSRule{{".Lab.corp.test", []string{"198.18.0.54"}}}, RequireBinding: true}
 	if method == MethodPEAPMSCHAP {
 		l.cfg.Username, l.cfg.Password = testUser, testPass
 	} else {
@@ -84,12 +86,13 @@ type client struct {
 	undone atomic.Int32
 	stop   context.CancelFunc
 	ended  chan struct{}
+	check  chan struct{}
 }
 
 var realNet bool // use the real network interface, needs administrator rights
 
 func connect(t testing.TB, cfg Config) *client {
-	c := &client{t: t, st: make(chan Status, 1000), tuns: make(chan *fakeTun, 10), nets: make(chan netSettings, 10), ended: make(chan struct{})}
+	c := &client{t: t, st: make(chan Status, 1000), tuns: make(chan *fakeTun, 10), nets: make(chan netSettings, 10), ended: make(chan struct{}), check: make(chan struct{}, 1)}
 	oldTun, oldNet := newTun, setupNet
 	if !realNet {
 		c.fakeNet()
@@ -98,7 +101,7 @@ func connect(t testing.TB, cfg Config) *client {
 	ctx, c.stop = context.WithCancel(context.Background())
 	go func() {
 		defer close(c.ended)
-		runVPN(ctx, &cfg, nil, func(s Status) {
+		runVPN(ctx, &cfg, nil, c.check, func(s Status) {
 			if s.Log != "" {
 				t.Log("client:", s.Log)
 			}
@@ -115,7 +118,7 @@ func (c *client) fakeNet() {
 		c.tuns <- f
 		return f, "utun99", nil
 	}
-	setupNet = func(n netSettings, _ func(string, ...any)) (func(), error) {
+	setupNet = func(n netSettings, _, _ func(string, ...any)) (func(), error) {
 		c.nets <- n
 		return func() { c.undone.Add(1) }, nil
 	}
@@ -177,6 +180,7 @@ func TestLogin(t *testing.T) {
 			"sha1 only":      func(l *lab) { l.hashes = 1 },
 			"tiny fragments": func(l *lab) { l.frag = 90 },
 			"big fragments":  func(l *lab) { l.frag = 4000 },
+			"no binding":     func(l *lab) { l.noBinding, l.cfg.RequireBinding = true, false },
 		} {
 			t.Run(m+"/"+name, func(t *testing.T) {
 				l := newLab(t, m, change)
@@ -187,7 +191,7 @@ func TestLogin(t *testing.T) {
 				}
 				n := <-c.nets
 				if n.MTU != 1400 || n.Peer != netip.MustParseAddr("198.18.0.1") || n.Server != netip.MustParseAddr("127.0.0.1") || !slices.Equal(n.Routes, []string{"198.18.0.0/16"}) ||
-					fmt.Sprint(n.Resolvers) != "[{corp.test [198.18.0.53]} {lab.corp.test [198.18.0.54]}]" {
+					fmt.Sprint(n.Resolvers) != "[{{corp.test [198.18.0.53]} false} {{lab.corp.test [198.18.0.54]} false}]" {
 					t.Fatalf("%+v", n)
 				}
 				f := <-c.tuns
@@ -225,6 +229,7 @@ func TestRefused(t *testing.T) {
 		"NPS thumbprint":         {MethodTLS, "does not come from the root CA named in the profile", 1, func(l *lab) { l.cfg.RootThumbprints = []string{strings.Repeat("ab", 20)} }},
 		"NPS from another CA":    {MethodPEAPMSCHAP, "is not trusted, choose your internal root CA", 1, func(l *lab) { l.nps = newCA(t, "Evil").server(t, "nps1.corp.test") }},
 		"VPN from another CA":    {MethodPEAPMSCHAP, "failed to verify certificate", 0, func(l *lab) { l.cfg.CA = nil }},
+		"no crypto binding":      {MethodPEAPTLS, "sent no crypto binding", 1, func(l *lab) { l.noBinding = true }},
 		"attacker in the middle": {MethodPEAPMSCHAP, "crypto binding check failed", 1, func(l *lab) { l.badMAC = true }},
 		"p12 password":           {MethodTLS, "wrong password for the certificate file", 0, func(l *lab) { l.cfg.P12Password = "x" }},
 		"certificate expired": {MethodTLS, "your certificate is not valid now", 0, func(l *lab) {
@@ -294,6 +299,219 @@ func TestDeadServer(t *testing.T) {
 	}
 	if d := time.Since(start); d < 45*time.Second || d > 55*time.Second {
 		t.Fatal("noticed after", d)
+	}
+}
+
+// setTimes makes the client less patient until the test ends.
+func setTimes(t *testing.T, setup, login, idle, hint, probe time.Duration) {
+	a, b, c, d, e := setupLimit, loginLimit, loginIdle, loginHint, probeLimit
+	setupLimit, loginLimit, loginIdle, loginHint, probeLimit = setup, login, idle, hint, probe
+	t.Cleanup(func() { setupLimit, loginLimit, loginIdle, loginHint, probeLimit = a, b, c, d, e })
+}
+
+// A network that goes away in the middle of a login is no reason to give up.
+func TestReconnectAfterCutLogin(t *testing.T) {
+	l := newLab(t, MethodPEAPMSCHAP, nil)
+	c := connect(t, l.cfg)
+	c.wait("connected")
+	l.cutLogins.Store(1)
+	l.dropAll()
+	c.wait("retrying")
+	if s := c.wait("retrying"); !strings.Contains(s.Error, "closed the connection during login") {
+		t.Fatalf("%+v", s)
+	}
+	c.wait("connected")
+	c.stop()
+	<-c.ended
+
+	// The first login is different: the server probably does not want it.
+	l.cutLogins.Store(1)
+	n := l.logins.Load()
+	c = connect(t, l.cfg)
+	if s := c.wait("disconnected"); !strings.Contains(s.Error, "closed the connection during login") || l.logins.Load() != n+1 {
+		t.Fatalf("%+v, %d logins", s, l.logins.Load()-n)
+	}
+}
+
+// After sleep or a change of the network, a dead connection must be noticed quickly.
+func TestCheck(t *testing.T) {
+	setTimes(t, time.Minute, time.Minute, time.Minute, time.Minute, 2*time.Second)
+	l := newLab(t, MethodPEAPMSCHAP, nil)
+	c := connect(t, l.cfg)
+	c.wait("connected")
+	f := <-c.tuns
+	c.check <- struct{}{}
+	time.Sleep(4 * time.Second)
+	c.pingAll(f) // still the same connection
+	if n := l.logins.Load(); n != 1 {
+		t.Fatal(n, "logins, although the connection was fine")
+	}
+
+	l.silent.Store(true)
+	c.check <- struct{}{}
+	start := time.Now()
+	if s := c.wait("retrying"); !strings.Contains(s.Error, "did not survive") {
+		t.Fatalf("%+v", s)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatal("noticed after", d)
+	}
+	l.silent.Store(false)
+	c.wait("connected")
+}
+
+// Somebody needs a moment to approve the login on a phone.
+func TestSlowApproval(t *testing.T) {
+	setTimes(t, 2*time.Second, time.Minute, 30*time.Second, time.Second, time.Minute)
+	l := newLab(t, MethodPEAPMSCHAP, func(l *lab) { l.approval = 5 * time.Second })
+	c := connect(t, l.cfg)
+	hinted := false
+	for s := range c.st {
+		hinted = hinted || strings.Contains(s.Detail, "approve the login")
+		if s.State == "disconnected" {
+			t.Fatalf("%+v", s)
+		}
+		if s.State == "connected" {
+			break
+		}
+	}
+	if !hinted {
+		t.Error("the window did not say why it takes so long")
+	}
+
+	setTimes(t, 2*time.Second, time.Minute, 2*time.Second, time.Second, time.Minute)
+	c.stop()
+	<-c.ended
+	c = connect(t, l.cfg)
+	if s := c.wait("disconnected"); s.Error != "the login took too long" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestPlanDNS(t *testing.T) {
+	c := Config{SearchDomains: []string{"corp.test", "lab.test"}, DNSSuffixes: []string{"corp.test", "other.test"},
+		DNSRules: []DNSRule{{"lab.test", []string{"10.9.0.53"}}, {"x.test", []string{"10.9.0.54", "10.9.0.55"}}}}
+	r := planDNS(&c, []string{"10.0.0.53"})
+	if s := fmt.Sprint(r); s != "[{{corp.test [10.0.0.53]} true} {{lab.test [10.9.0.53]} true} {{other.test [10.0.0.53]} false} {{x.test [10.9.0.54 10.9.0.55]} false}]" {
+		t.Error(s)
+	}
+	if s := fmt.Sprint(planDNS(&c, nil)); s != "[{{lab.test [10.9.0.53]} true} {{x.test [10.9.0.54 10.9.0.55]} false}]" {
+		t.Error("without servers: ", s)
+	}
+	cmds, n := storeCommands(netSettings{Resolvers: r[2:], Proxy: "proxy.corp.test:8080"})
+	want := `d.init
+d.add ServerAddresses * 10.0.0.53
+d.add SupplementalMatchDomains * other.test
+d.add SearchOrder # 100000
+d.add SupplementalMatchDomainsNoSearch # 1
+add State:/Network/Service/sstpconnect-dns0/DNS temporary
+d.init
+d.add ServerAddresses * 10.9.0.54 10.9.0.55
+d.add SupplementalMatchDomains * x.test
+d.add SearchOrder # 100001
+d.add SupplementalMatchDomainsNoSearch # 1
+add State:/Network/Service/sstpconnect-dns1/DNS temporary
+d.init
+d.add SupplementalMatchDomains * ""
+d.add HTTPEnable # 1
+d.add HTTPProxy proxy.corp.test
+d.add HTTPPort # 8080
+d.add HTTPSEnable # 1
+d.add HTTPSProxy proxy.corp.test
+d.add HTTPSPort # 8080
+d.add ExcludeSimpleHostnames # 1
+d.add ExceptionsList * *.local 169.254/16
+add State:/Network/Service/sstpconnect-proxy/Proxies temporary
+`
+	if cmds != want || n != 3 {
+		t.Errorf("%d\n%s", n, cmds)
+	}
+	if cmds, _ := storeCommands(netSettings{Proxy: "http://pac.corp.test/proxy.pac"}); !strings.Contains(cmds, "d.add ProxyAutoConfigURLString http://pac.corp.test/proxy.pac\n") {
+		t.Error(cmds)
+	}
+}
+
+const proxyText = `<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : 169.254/16
+    2 : *.corp.test
+    3 : 10.0.0.0/8
+  }
+  HTTPSEnable : 1
+  HTTPSPort : PORT
+  HTTPSProxy : 127.0.0.1
+  __SCOPED__ : <dictionary> {
+    en0 : <dictionary> {
+      HTTPSProxy : wrong.test
+    }
+  }
+}`
+
+func TestParseProxy(t *testing.T) {
+	on := strings.Replace(proxyText, "PORT", "8080", 1)
+	for _, x := range []struct{ settings, host, want string }{
+		{on, "vpn.example.com", "127.0.0.1:8080"},
+		{on, "VPN.corp.test", ""},
+		{on, "10.1.2.3", ""},
+		{on, "192.0.2.1", "127.0.0.1:8080"},
+		{strings.Replace(on, "HTTPSEnable : 1", "HTTPSEnable : 0", 1), "vpn.example.com", ""},
+		{"<dictionary> {\n  FTPPassive : 1\n}", "vpn.example.com", ""},
+		{"", "vpn.example.com", ""},
+	} {
+		if got := parseProxy(x.settings, x.host); got != x.want {
+			t.Errorf("%s: %q, want %q", x.host, got, x.want)
+		}
+	}
+}
+
+func TestDialProxy(t *testing.T) {
+	target, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	go func() {
+		for {
+			c, err := target.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	}()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host == "forbidden.test:443" {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		up, err := net.Dial("tcp", r.Host)
+		if err != nil {
+			http.Error(w, "no", http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		down, _, _ := w.(http.Hijacker).Hijack()
+		go func() { io.Copy(up, down); up.Close() }()
+		io.Copy(down, up)
+		down.Close()
+	}))
+	defer proxy.Close()
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	at := proxy.Listener.Addr().String()
+	c, err := dialProxy(context.Background(), d, at, target.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "hello")
+	b := make([]byte, 5)
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "hello" {
+		t.Fatal(err, b)
+	}
+	if _, err := dialProxy(context.Background(), d, at, "forbidden.test:443"); err == nil || !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Error(err)
 	}
 }
 
@@ -430,7 +648,7 @@ func FuzzFrame(f *testing.F) {
 	newTun = func() (io.ReadWriteCloser, string, error) {
 		return &fakeTun{in: make(chan []byte), out: make(chan []byte, 100), closed: make(chan struct{})}, "utun99", nil
 	}
-	setupNet = func(netSettings, func(string, ...any)) (func(), error) { return func() {}, nil }
+	setupNet = func(netSettings, func(string, ...any), func(string, ...any)) (func(), error) { return func() {}, nil }
 	f.Fuzz(func(t *testing.T, a, b []byte, authed bool) {
 		cfg := &Config{Method: MethodPEAPMSCHAP}
 		s := &session{cfg: cfg, creds: &credentials{identity: "u"}, report: func(Status) {}, conn: &sstpConn{c: nullConn{}, certs: [][]byte{{1}}}, authed: authed, mtu: maxMTU}

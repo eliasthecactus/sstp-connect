@@ -21,7 +21,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -87,25 +86,6 @@ func (a *agent) save() error {
 	return os.Rename(tmp, filepath.Join(a.dir, "config.json"))
 }
 
-// startHelper runs this program as root through the macOS administrator prompt.
-var startHelper = func(ctx context.Context, sock string) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	const script = `on run argv
-do shell script quoted form of (item 1 of argv) & " helper " & quoted form of (item 2 of argv) with prompt "SSTP Connect needs administrator rights to create the VPN interface." with administrator privileges
-end run`
-	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, exe, sock).CombinedOutput()
-	if err != nil {
-		if ctx.Err() != nil || strings.Contains(string(out), "-128") {
-			return errors.New("administrator prompt was cancelled")
-		}
-		return errors.New("could not start with administrator rights: " + strings.TrimSpace(string(out)+" "+err.Error()))
-	}
-	return nil
-}
-
 func (a *agent) connect(cfg Config) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -115,64 +95,47 @@ func (a *agent) connect(cfg Config) error {
 	if a.updating {
 		return errors.New("wait until the update is installed")
 	}
-	dir, err := os.MkdirTemp("", "sstp")
-	if err != nil {
-		return err
-	}
-	sock := filepath.Join(dir, "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		os.RemoveAll(dir)
-		return err
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.busy, a.cancel = true, cancel
-	a.setStatus(Status{State: "connecting", Detail: "Waiting for administrator approval"})
-	ended := make(chan struct{})
+	a.setStatus(Status{State: "connecting", Detail: "Connecting to " + cfg.Server})
 	go func() {
-		err := startHelper(ctx, sock)
-		cancelled := ctx.Err() != nil
-		cancel()
-		l.Close()
-		os.RemoveAll(dir)
-		<-ended
+		defer cancel()
+		last := Status{State: "disconnected"}
+		c, err := openHelper(ctx, func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.setStatus(Status{State: "connecting", Detail: "Waiting for administrator approval, only needed once"})
+		})
+		if err == nil {
+			last = a.talk(ctx, c, cfg)
+		} else if ctx.Err() == nil {
+			last.Error = err.Error()
+		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.busy, a.conn = false, nil
-		if a.st.State != "disconnected" {
-			s := Status{State: "disconnected"}
-			if err != nil && !cancelled {
-				s.Error = err.Error()
-			}
-			a.setStatus(s)
-		}
-	}()
-	go func() {
-		defer close(ended)
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			if !peerIsHelper(c) { // another program found the socket
-				c.Close()
-				continue
-			}
-			a.talk(c, cfg)
-			return
-		}
+		a.setStatus(last)
 	}()
 	return nil
 }
 
-// talk passes the settings to the helper and its messages to the app.
-func (a *agent) talk(c net.Conn, cfg Config) {
+// talk passes the settings to the helper and its messages to the app. It returns the last status,
+// after the helper has cleaned up and ended.
+func (a *agent) talk(ctx context.Context, c net.Conn, cfg Config) Status {
 	defer c.Close()
 	a.mu.Lock()
-	a.conn = c
+	stopped := ctx.Err() != nil // the user was faster
+	if !stopped {
+		a.conn = c
+	}
 	a.mu.Unlock()
+	last := Status{State: "disconnected"}
+	if stopped {
+		return last
+	}
+	last.Error = "the VPN helper has stopped unexpectedly"
 	if json.NewEncoder(c).Encode(cfg) != nil {
-		return
+		return last
 	}
 	sc := bufio.NewScanner(c)
 	sc.Buffer(nil, 1<<20)
@@ -190,21 +153,35 @@ func (a *agent) talk(c net.Conn, cfg Config) {
 				a.send(event{Log: m})
 			}
 		}
-		if s.State != "" {
+		switch s.State {
+		case "":
+		case "disconnected":
+			last = s
+		default:
 			a.mu.Lock()
 			a.setStatus(s)
 			a.mu.Unlock()
 		}
 	}
+	return last
 }
 
 func (a *agent) disconnect() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if uc, ok := a.conn.(*net.UnixConn); ok {
-		uc.CloseWrite() // the helper cleans up and then exits
+	if c, ok := a.conn.(interface{ CloseWrite() error }); ok {
+		c.CloseWrite() // the helper cleans up and then exits
 	} else if a.cancel != nil {
 		a.cancel() // closes the administrator prompt
+	}
+}
+
+// tell sends a message to the helper, if it runs.
+func (a *agent) tell(m agentMessage) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.conn != nil {
+		json.NewEncoder(a.conn).Encode(m)
 	}
 }
 
@@ -303,13 +280,16 @@ func (a *agent) handle(r request) (any, error) {
 		c.P12, c.Certs, c.Password, c.P12Password = nil, nil, "", ""
 		return c
 	}
-	store := func() (Config, error) {
+	store := func(draft bool) (Config, error) {
 		if r.Config == nil {
 			return Config{}, errors.New("settings are missing")
 		}
 		c := *r.Config
 		if err := c.normalize(); err != nil {
-			return c, err
+			if !draft {
+				return c, err
+			}
+			c = *r.Config // keep it as it is, the user finishes it later
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -320,9 +300,9 @@ func (a *agent) handle(r request) (any, error) {
 	case "load":
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		return map[string]any{"config": view(a.cfg), "version": version, "updates": updatesReady() == nil}, nil
+		return map[string]any{"config": view(a.cfg), "version": version, "updates": updatesReady() == nil, "helper": helperInstalled()}, nil
 	case "save":
-		c, err := store()
+		c, err := store(true)
 		return view(c), err
 	case "import":
 		var c Config
@@ -340,7 +320,7 @@ func (a *agent) handle(r request) (any, error) {
 		}
 		return cas[0].Subject.CommonName, nil
 	case "connect":
-		c, err := store()
+		c, err := store(false)
 		if err == nil {
 			_, err = loadCredentials(&c, nil) // report problems before the administrator prompt
 		}
@@ -351,6 +331,19 @@ func (a *agent) handle(r request) (any, error) {
 	case "disconnect":
 		a.disconnect()
 		return true, nil
+	case "check":
+		a.tell(agentMessage{Check: true})
+		return true, nil
+	case "helper":
+		return helperInstalled(), nil
+	case "removeHelper":
+		a.mu.Lock()
+		busy := a.busy
+		a.mu.Unlock()
+		if busy {
+			return nil, errors.New("disconnect first")
+		}
+		return true, removeHelper(context.Background())
 	case "checkUpdate":
 		if err := updatesReady(); err != nil {
 			return nil, err
@@ -383,11 +376,7 @@ func (a *agent) run(in io.Reader) {
 			continue
 		}
 		if r.Cmd == "signed" {
-			a.mu.Lock()
-			if a.conn != nil {
-				json.NewEncoder(a.conn).Encode(signAnswer{r.ID, r.Sig, r.Error})
-			}
-			a.mu.Unlock()
+			a.tell(agentMessage{signAnswer: signAnswer{r.ID, r.Sig, r.Error}})
 			continue
 		}
 		go func() {
@@ -413,7 +402,7 @@ func (a *agent) run(in io.Reader) {
 
 func newAgent(dir string, out io.Writer) *agent {
 	a := &agent{dir: dir, out: json.NewEncoder(out), st: Status{State: "disconnected"}}
-	a.cfg = Config{Method: MethodPEAPTLS, ClassRoute: true}
+	a.cfg = Config{Method: MethodPEAPTLS, ClassRoute: true, RequireBinding: true}
 	if b, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
 		json.Unmarshal(b, &a.cfg)
 	}

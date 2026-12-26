@@ -9,11 +9,14 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -40,21 +43,109 @@ type sstpConn struct {
 	hashBits byte
 }
 
-func dialSSTP(ctx context.Context, cfg *Config, cr *credentials) (*sstpConn, error) {
+// dialTCP connects to the VPN server, through the HTTP proxy of this Mac if there is one.
+func dialTCP(ctx context.Context, host, addr string, log func(string, ...any)) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	if proxy := findProxy(host); proxy != "" {
+		c, err := dialProxy(ctx, d, proxy, addr)
+		if err == nil {
+			log("Connecting through the proxy %s", proxy)
+			return c, nil
+		}
+		log("%v, trying without it", err)
+	}
+	return d.DialContext(ctx, "tcp4", addr)
+}
+
+func dialProxy(ctx context.Context, d *net.Dialer, proxy, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	c, err := d.DialContext(ctx, "tcp4", proxy)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach the proxy %s: %w", proxy, err)
+	}
+	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Unix(1, 0)) })
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", addr, addr)
+	// Nothing after the answer is lost in this reader, because the client speaks first in TLS.
+	r, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+	if err == nil && r.StatusCode != http.StatusOK {
+		err = errors.New(r.Status)
+	}
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		c.Close()
+		return nil, fmt.Errorf("the proxy %s refused the connection (%w)", proxy, err)
+	}
+	return c, nil
+}
+
+func findProxy(host string) string {
+	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
+		return ""
+	}
+	return parseProxy(proxySettings(), host)
+}
+
+// parseProxy finds the HTTPS proxy for a host in the output of "scutil --proxy".
+func parseProxy(settings, host string) string {
+	v, except := map[string]string{}, []string{}
+	depth, list := 0, ""
+	for _, l := range strings.Split(settings, "\n") {
+		k, x, _ := strings.Cut(strings.TrimSpace(l), " : ")
+		switch {
+		case strings.HasSuffix(l, "{"):
+			if depth++; depth == 2 {
+				list = k
+			}
+		case k == "}":
+			depth--
+		case depth == 1:
+			v[k] = x
+		case depth == 2 && list == "ExceptionsList":
+			except = append(except, x)
+		}
+	}
+	if v["HTTPSEnable"] != "1" || v["HTTPSProxy"] == "" {
+		return ""
+	}
+	if v["ExcludeSimpleHostnames"] == "1" && !strings.Contains(host, ".") {
+		return ""
+	}
+	ip, _ := netip.ParseAddr(host)
+	for _, e := range except {
+		if p, err := netip.ParsePrefix(e); err == nil && p.Contains(ip) {
+			return ""
+		}
+		if ok, _ := path.Match(strings.ToLower(e), strings.ToLower(host)); ok {
+			return ""
+		}
+	}
+	port := v["HTTPSPort"]
+	if port == "" || port == "0" {
+		port = "443"
+	}
+	return net.JoinHostPort(v["HTTPSProxy"], port)
+}
+
+func dialSSTP(ctx context.Context, cfg *Config, cr *credentials, log func(string, ...any)) (*sstpConn, error) {
 	addr := cfg.Server
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		host, addr = addr, net.JoinHostPort(addr, "443")
 	}
-	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second},
-		Config: &tls.Config{ServerName: host, RootCAs: cr.roots, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}}
-	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	nc, err := d.DialContext(dctx, "tcp4", addr)
+	nc, err := dialTCP(dctx, host, addr, log)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach %s: %w", addr, err)
 	}
-	tc := nc.(*tls.Conn)
+	tc := tls.Client(nc, &tls.Config{ServerName: host, RootCAs: cr.roots, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}})
+	if err := tc.HandshakeContext(dctx); err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("cannot reach %s: %w", addr, err)
+	}
 	s := &sstpConn{c: tc, r: bufio.NewReaderSize(tc, 65536)}
 	for _, x := range tc.ConnectionState().PeerCertificates {
 		s.certs = append(s.certs, x.Raw)
@@ -62,6 +153,8 @@ func dialSSTP(ctx context.Context, cfg *Config, cr *credentials) (*sstpConn, err
 	id := make([]byte, 16)
 	rand.Read(id)
 	tc.SetDeadline(time.Now().Add(20 * time.Second))
+	stop := context.AfterFunc(ctx, func() { tc.SetDeadline(time.Unix(1, 0)) }) // do not make the user wait
+	defer stop()
 	fmt.Fprintf(tc, "SSTP_DUPLEX_POST /sra_{BA195980-CD49-458b-9E23-C84EE0ADCD75}/ HTTP/1.1\r\n"+
 		"Host: %s\r\nSSTPCORRELATIONID: {%X-%X-%X-%X-%X}\r\nContent-Length: 18446744073709551615\r\n\r\n",
 		host, id[:4], id[4:6], id[6:8], id[8:10], id[10:])
@@ -83,6 +176,10 @@ func dialSSTP(ctx context.Context, cfg *Config, cr *credentials) (*sstpConn, err
 	if f := strings.Fields(status); len(f) < 2 || f[1] != fmt.Sprint(http.StatusOK) {
 		tc.Close()
 		return nil, fmt.Errorf("%s refused SSTP: %s", addr, status)
+	}
+	if !stop() {
+		tc.Close()
+		return nil, ctx.Err()
 	}
 	tc.SetDeadline(time.Time{})
 	if err := s.control(msgConnectRequest, []byte{0, 1, 0, 6, 0, 1}); err != nil {

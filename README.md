@@ -57,9 +57,10 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 | **Three login types** | EAP-TLS, PEAP with EAP-TLS, and PEAP with MS-CHAPv2. |
 | **Keychain** | The private key of your certificate lives in the macOS Keychain and cannot be exported from there. |
 | **Routes and DNS** | Only company traffic goes through the VPN, or everything. Internal domains use the internal DNS servers, and each domain can have its own, like with NRPT on Windows. |
-| **Reconnects** | Notices a lost connection and connects again by itself. |
+| **No password to connect** | macOS asks for the administrator password once. After that, one click is enough. |
+| **Reconnects** | Notices a lost connection, also after sleep or in another network, and connects again by itself. |
 | **Cleans up** | Removes its routes and DNS settings when you disconnect or quit. |
-| **Menu bar** | Shows the state, connects and disconnects. The window can stay closed. |
+| **Menu bar** | Shows the state, connects and disconnects. The window can stay closed, and the app can open at login. |
 | **Signed updates** | Finds new releases on GitHub and installs them with one click. |
 
 ## Requirements
@@ -67,7 +68,8 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 **On the Mac**
 
 - macOS 13 or later, Apple silicon or Intel
-- An administrator password, because only administrators can create a network interface
+- An administrator password for the first connection and after an update, because only administrators can install
+  the helper that creates the network interface
 
 **On the server side**
 
@@ -109,10 +111,10 @@ install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
 <summary>Check the signature of a download yourself</summary>
 
 ```bash
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.4.0/SSTP-Connect-0.4.0.zip
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.4.0/SSTP-Connect-0.4.0.zip.sig
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.0/SSTP-Connect-0.5.0.zip
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.0/SSTP-Connect-0.5.0.zip.sig
 curl -fsSLO https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/source/update_key.pub
-openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.4.0.zip.sig SSTP-Connect-0.4.0.zip
+openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.5.0.zip.sig SSTP-Connect-0.5.0.zip
 ```
 
 The answer must be `Verified OK`.
@@ -131,7 +133,11 @@ make install
 
 ### Uninstall
 
-Quit the app, then:
+Quit the app, then remove its helper and the app:
+
+```bash
+sudo "/Applications/SSTP Connect.app/Contents/MacOS/sstpconnect" uninstall
+```
 
 ```bash
 rm -rf "/Applications/SSTP Connect.app" ~/Library/"Application Support"/"SSTP Connect"
@@ -188,16 +194,22 @@ You can skip this for a login with user name and password.
 
 ### 4. Connect
 
-Click **Connect**. macOS asks for an administrator password, then the shield turns green. To check the
-connection, open an internal page, or run `ping` with the name of an internal server.
+Click **Connect**. The first time, macOS asks for an administrator password to install the helper, see
+[What runs as root](#what-runs-as-root). Then the shield turns green. To check the connection, open an internal
+page, or run `ping` with the name of an internal server.
 
 ## Everyday use
 
 - **Close the window** whenever you like. The connection stays up, and the shield in the menu bar opens the
   window again.
 - **Quit** disconnects first. The same happens if the app crashes.
-- **After sleep or a change of the network,** the app notices the lost connection within about 50 seconds. It
-  then tries again after 2 seconds, and waits longer each time, up to a minute.
+- **After sleep or a change of the network,** the app checks the connection and notices within about 10 seconds
+  if it is lost. If the server stops answering for another reason, it takes about 50 seconds. The app then tries
+  again after 2 seconds, and waits longer each time, up to a minute, or until there is a network again.
+- **If the VPN ends for good** while you use another app, you get a notification.
+- **To connect by itself,** turn on **Open at login** and **Connect when the app opens** in the tab **General**.
+  The window then stays closed.
+- **If you approve logins on a phone (MFA),** you have up to two minutes, if the server waits that long.
 - **Settings are locked while you are connected.** Disconnect to change them.
 
 | Shield in the menu bar | Meaning |
@@ -214,14 +226,14 @@ connection, open an internal page, or run `ping` with the name of an internal se
 
 ### Updates
 
-When it opens, the app asks GitHub for the newest release. If there is one, an **Update** button appears.
+When it opens, and then once a day, the app asks GitHub for the newest release. If there is one, an **Update** button appears.
 Nothing is installed without your click, and not while you are connected. The app then opens again in the
 new version, with all your settings.
 
 > [!NOTE]
-> After an update, macOS asks once more whether SSTP Connect may use the key in your Keychain. Enter your
-> Mac password and choose **Always Allow**. The app is not signed with an Apple Developer ID, so every
-> version is a new program for macOS.
+> After an update, macOS asks once more for two things: the administrator password, to update the helper, and
+> whether SSTP Connect may use the key in your Keychain. For the second one, enter your Mac password and choose
+> **Always Allow**. The app is not signed with an Apple Developer ID, so every version is a new program for macOS.
 
 ## Settings
 
@@ -236,6 +248,7 @@ new version, with all your settings.
 | Password | Only for password logins. Saved in the Keychain if you turn that on | |
 | Server names | Name in the certificate of the NPS, not of the VPN server. Regular expressions work like on Windows | `ServerNames` |
 | Root CA thumbprints | SHA-1 thumbprint of the CA that the NPS certificate must come from. Optional if you enter a server name | `TrustedRootCA` |
+| Require crypto binding | Refuses a PEAP login that somebody could intercept. Leave it on. Only for servers that do not support it; NPS does | `RequireCryptoBinding` |
 | Internal root CA | Certificate of your own root CA as `.cer`, `.crt`, `.pem` or `.der`. Only needed if the Mac does not trust it | |
 
 | Login in the app | EAP types in the XML |
@@ -254,9 +267,14 @@ new version, with all your settings.
 | Not through the VPN | Exceptions from the routes above | `Route` with `ExclusionRoute` |
 | Internal domains | Names that the internal DNS servers answer, for example `corp.example.com` | `DomainNameInformation`, `DnsSuffix` |
 | DNS servers | Servers for these domains. Leave it empty to use the ones from the VPN server | `DnsServers` |
+| Domains for short names | macOS adds these domains to names without a dot, so `intranet` finds `intranet.corp.example.com`. They are also internal domains | `DnsSuffix` |
 | Domains with other DNS servers | A domain and its own DNS servers, see below | `DomainNameInformation` with different `DnsServers` |
+| Proxy while connected | `proxy.example.com:8080`, or the address of a PAC file. The whole Mac uses it until you disconnect | `Proxy` |
 
 Fields for several values take one per line. You can also separate them with a comma.
+
+If this Mac has an HTTPS proxy in the System Settings, the app reaches the VPN server through it, and tries
+without it if that does not work. A PAC file and a proxy with a password are not supported for this.
 
 ### DNS servers per domain
 
@@ -291,11 +309,13 @@ of the NPS, event 6273.
 | `the certificate contains no user name (UPN)` | Enter your **User name** by hand, for example `name@example.com`. |
 | `this certificate is not meant for logins` | The certificate lacks the purpose *Client Authentication*. You need another one. |
 | `access to the Keychain was refused` | Connect again and choose **Always Allow** when macOS asks. |
+| `macOS does not start the helper` | Open the System Settings, **General**, **Login Items & Extensions**, and allow SSTP Connect to run in the background. |
+| `... does not go through the VPN, because your own network or another VPN already uses it` | Disconnect the other VPN. If it is your own network, for example at home, it has the same addresses as the company. Use another network, or change the addresses of your router. |
 | `the login server does not support Extended Master Secret` | Install the current Windows updates on the NPS. |
+| `the login server sent no crypto binding` | An NPS always sends it. If your server is another one and your administrator confirms that it cannot do this, turn off **Require crypto binding**. |
 | `PEAP crypto binding check failed` | Somebody may be intercepting the login, for example a firewall that opens TLS. Do not work around it. |
 | Connected, but internal names do not resolve | Add the domain under **Internal domains**. `nslookup` and `dig` ignore these settings, so test with `ping` or `dscacheutil -q host -a name <name>`. |
 | Connected, but a server does not answer | Its network is probably missing under **Through the VPN**. `route -n get <address>` must show an interface that starts with `utun`. |
-| Names still go to the VPN after a crash | Connect and disconnect once, or delete the files in `/etc/resolver` that start with `# created by SSTP Connect`. |
 
 Still stuck? [Open an issue](https://github.com/eliasthecactus/sstp-connect/issues) with the message and the
 log. The log contains no passwords, but it does contain your user name, server names and addresses. This
@@ -318,15 +338,25 @@ while you are logged in.
 ### What protects the connection
 
 - The certificates of the VPN server and of the NPS are always checked. There is no switch to turn this off.
-- Crypto binding ties the login to the TLS connection, so nobody in between can take it over.
+- Crypto binding ties the login to the TLS connection, so nobody in between can take it over. A PEAP server
+  that does not send it is refused, unless you turn that off.
 - A failed first login is not repeated, so a wrong password cannot lock your account.
 - Revocation lists (CRL and OCSP) are not checked.
 
 ### What runs as root
 
-Only the part that creates the interface and holds the connection. It gets the settings over a private socket
-and never sees your private key: it asks the app for each signature. It is started from the app bundle, so
-whoever can change the app in `/Applications` could get root rights at the next connect.
+Only the helper that creates the interface and holds the connection. An administrator installs it once, with the
+first connection. After that, macOS starts it when you connect, and it ends when you disconnect. It gets the
+settings over a private socket and never sees your private key: it asks the app for each signature.
+
+- The helper is a copy that only root can change. Changing the app in `/Applications` is not enough to get root
+  rights. Whoever can change the app **before** you enter the password for the installation could get them.
+- Only the user who installed it can open its socket, no other user of the Mac.
+- It accepts nothing but the settings of a connection, and checks them again. It runs no commands that are given
+  to it.
+- **The price of connecting without a password:** every program that runs as your user can also start a VPN
+  connection, with its own server, routes and DNS. If you do not want that, remove the helper in the tab
+  **General** after use. macOS then asks for the password again at the next connection.
 
 ### Updates
 
@@ -337,12 +367,12 @@ publish an update.
 ### What the app sends
 
 The app talks to your VPN server and to GitHub, nobody else. GitHub sees your IP address and the program name
-`sstp-connect` when the app looks for an update. There are no statistics and no tracking.
+`sstp-connect` when the app looks for an update, which is once a day. There are no statistics and no tracking.
 
 ## Limits
 
 - IPv4 only. IPv6 routes and DNS servers in the profile are skipped.
-- No Always On, no trusted network detection and no device tunnel.
+- No real Always On, no trusted network detection and no device tunnel.
 - **While it reconnects, routes and DNS are removed, so traffic goes out over the normal network.** Do not rely
   on the app as a kill switch.
 - DNS exceptions, which are NRPT rules without a server, are skipped. The app tells you when it loads the profile.
@@ -380,7 +410,10 @@ password that you type like this ends up in the history of your shell, so clear 
   "classRoute": false,
   "dnsServers": [],
   "dnsSuffixes": ["corp.example.com"],
-  "dnsRules": [{ "domain": "lab.corp.example.com", "servers": ["10.9.0.53"] }]
+  "dnsRules": [{ "domain": "lab.corp.example.com", "servers": ["10.9.0.53"] }],
+  "searchDomains": ["corp.example.com"],
+  "proxy": "",
+  "requireBinding": true
 }
 ```
 
@@ -391,6 +424,7 @@ password that you type like this ends up in the history of your shell, so clear 
 | Command | Action |
 | --- | --- |
 | `sstpconnect connect <settings> [certificate]` | Connect, needs `sudo` |
+| `sstpconnect uninstall` | Remove the helper, needs `sudo` |
 | `sstpconnect update` | Install the latest release |
 | `sstpconnect version` | Show the version |
 
@@ -417,7 +451,8 @@ flowchart TB
 ```
 
 When the app ends, its pipe to the agent closes. The agent then closes the socket, and the helper
-disconnects and cleans up. That is why nothing stays behind, even after a crash of the app.
+disconnects and cleans up. That is why nothing stays behind, even after a crash of the app. If the helper itself
+crashes, macOS removes the interface, its routes and the DNS settings.
 
 This is a login with a certificate inside PEAP:
 
@@ -445,7 +480,9 @@ sequenceDiagram
 | Where | What | When |
 | --- | --- | --- |
 | `utun` interface and routes | The connection | While connected |
-| `/etc/resolver/<domain>` | DNS servers for the internal domains. Files of others are left alone | While connected |
+| Network settings of the running system (`scutil`) | DNS servers for the internal domains, short names, proxy | While connected |
+| `/Library/PrivilegedHelperTools/local.sstpconnect.helper` | The helper | Stays |
+| `/Library/LaunchDaemons/local.sstpconnect.helper.<user>.plist` | Lets macOS start the helper for this user | Stays |
 | `~/Library/Application Support/SSTP Connect` | Settings | Stays |
 | Login keychain | Certificate, private key, password if you want | Stays |
 
@@ -479,7 +516,8 @@ and a root CA to `build/test-server`. Load them in the app and connect.
 - The real client against the practice server: all three login types, SHA-1 and SHA-256 crypto binding,
   different packet sizes, refused logins, forged and untrusted servers, reconnecting.
 - Logins with a key that stays in the Keychain, and the Keychain code itself with a temporary keychain.
-- Real network interface, routes and DNS on macOS.
+- Real network interface, routes, DNS and proxy on macOS, and the installation of the helper.
+- Routes of other networks and VPNs, which must survive a connection.
 - Updates and the install script with changed, unsigned and relabelled releases.
 
 The practice server is written from the Microsoft specifications [MS-SSTP] and [MS-PEAP]. The app also works
@@ -496,6 +534,7 @@ with a real RRAS and NPS server. Does something not work with yours? Please
 | `App.swift`, `ContentView.swift` | Window, menus, icon in the menu bar |
 | `Model.swift` | State and actions of the window |
 | `Agent.swift` | Talks to the agent |
+| `System.swift` | Network changes, notifications, opening at login |
 | `Keychain.swift` | Certificates, signatures and password in the Keychain |
 | `tests/main.swift` | Tests of the Keychain code |
 
@@ -507,7 +546,8 @@ with a real RRAS and NPS server. Does something not work with yours? Please
 | File | Contents |
 | --- | --- |
 | `main.go` | Start as agent, as root helper or from the command line |
-| `agent.go` | Requests of the app, settings file, start of the helper |
+| `agent.go` | Requests of the app, settings file, connection to the helper |
+| `helper_darwin.go` | Installs and starts the part that runs as root |
 | `signer.go` | Signatures with a key that stays in the Keychain |
 | `config.go` | Settings, checks, import of the XML |
 | `creds.go` | `.p12` file, checks of the NPS certificate |

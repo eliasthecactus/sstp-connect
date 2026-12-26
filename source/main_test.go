@@ -33,7 +33,7 @@ func TestImport(t *testing.T) {
 			t.Fatal(name, err)
 		}
 		j, _ := json.Marshal(c)
-		want := `{"server":"vpn1.corp.test","method":"peap-tls","username":"","serverNames":["nps1.corp.test","nps2.corp.test"],"rootThumbprints":["00112233445566778899aabbccddeeff00112233"],"routes":["10.0.0.0/8"],"exclude":["10.9.9.9/32"],"fullTunnel":false,"classRoute":false,"dnsServers":["10.0.0.53","10.0.0.54"],"dnsSuffixes":["corp.test"],"dnsRules":[],"identity":"","savePassword":false,"ca":null,"caName":""}`
+		want := `{"server":"vpn1.corp.test","method":"peap-tls","username":"","serverNames":["nps1.corp.test","nps2.corp.test"],"rootThumbprints":["00112233445566778899aabbccddeeff00112233"],"routes":["10.0.0.0/8"],"exclude":["10.9.9.9/32"],"fullTunnel":false,"classRoute":false,"dnsServers":["10.0.0.53","10.0.0.54"],"dnsSuffixes":["corp.test"],"dnsRules":[],"searchDomains":["corp.test"],"proxy":"","requireBinding":false,"autoConnect":false,"identity":"","savePassword":false,"ca":null,"caName":""}`
 		if string(j) != want {
 			t.Fatalf("%s\n%s", name, j)
 		}
@@ -51,6 +51,58 @@ func TestImport(t *testing.T) {
 	}
 	if _, err := importXML([]byte("<VPNProfile><DeviceTunnel>true</DeviceTunnel></VPNProfile>"), &c); err == nil {
 		t.Fatal("device tunnel accepted")
+	}
+}
+
+func TestImportDetails(t *testing.T) {
+	p := strings.Replace(profile, "INNER", "13", 1)
+	read := func(x string) (Config, string) {
+		t.Helper()
+		var c Config
+		notes, err := importXML([]byte(x), &c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, strings.Join(notes, " ")
+	}
+	proxy := func(s string) string {
+		return strings.Replace(p, "</VPNProfile>", "<Proxy>"+s+"</Proxy></VPNProfile>", 1)
+	}
+	if c, notes := read(proxy("<Manual><Server>proxy.corp.test:8080</Server></Manual>")); c.Proxy != "proxy.corp.test:8080" || c.Server != "vpn1.corp.test" || notes != "" {
+		t.Error(c.Proxy, c.Server, notes)
+	}
+	if c, notes := read(proxy("<AutoConfigUrl>http://pac.corp.test/proxy.pac?a=1</AutoConfigUrl>")); c.Proxy != "http://pac.corp.test/proxy.pac?a=1" || notes != "" {
+		t.Error(c.Proxy, notes)
+	}
+	// One wrong value: everything else is still there.
+	if c, notes := read(proxy("<Manual><Server>a proxy</Server></Manual>")); c.Server != "vpn1.corp.test" || c.Method != MethodPEAPTLS || !strings.Contains(notes, "not a valid proxy") {
+		t.Error(c, notes)
+	}
+	if c, notes := read(strings.Replace(p, "<TrustedRootCA>", "<TrustedRootCA>\u200e", 1)); notes != "" || strings.Join(c.RootThumbprints, "") != "00112233445566778899aabbccddeeff00112233" {
+		t.Error("invisible character: ", c.RootThumbprints, notes)
+	}
+	for v, want := range map[string]bool{"true": true, "false": false} {
+		if c, _ := read(strings.Replace(p, "<Eap><Type>13", "<RequireCryptoBinding>"+v+"</RequireCryptoBinding><Eap><Type>13", 1)); c.RequireBinding != want {
+			t.Error("RequireCryptoBinding", v)
+		}
+	}
+}
+
+func TestSplitNames(t *testing.T) {
+	for in, want := range map[string]string{
+		`a.test,b.test; c.test`:  `a.test|b.test| c.test`,
+		`nps\d{1,2}\.corp\.test`: `nps\d{1,2}\.corp\.test`,
+		`nps[1,2].test,x.test`:   `nps[1,2].test|x.test`,
+		`a\(b,c`:                 `a\(b|c`,
+		``:                       ``,
+	} {
+		if got := strings.Join(splitNames([]string{in}), "|"); got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+	c := Config{Server: "a.b", Method: MethodTLS, ServerNames: []string{`nps\d{1,2}\.corp\.test, x.test`}}
+	if err := c.normalize(); err != nil || len(c.ServerNames) != 2 || !nameMatches(c.ServerNames[0], "nps12.corp.test") {
+		t.Error(err, c.ServerNames)
 	}
 }
 
@@ -92,6 +144,11 @@ func TestRejectsUnsafeInput(t *testing.T) {
 		func(c *Config) { c.DNSRules = []DNSRule{{"a.test", []string{"1.1.1.1\nx"}}} },
 		func(c *Config) { c.DNSRules = []DNSRule{{"a.test", nil}} },
 		func(c *Config) { c.DNSRules = []DNSRule{{"", []string{"10.0.0.1"}}} },
+		func(c *Config) { c.SearchDomains = []string{"a.test\nremove State:/x"} },
+		func(c *Config) { c.Proxy = "proxy.test:80\nremove State:/x" },
+		func(c *Config) { c.Proxy = "http://a.test/x.pac\nremove State:/x" },
+		func(c *Config) { c.Proxy = "http://a.test/x.pac \"y\"" },
+		func(c *Config) { c.Proxy = "proxy.test" },
 	} {
 		c := Config{Server: "a.b", Method: MethodTLS}
 		f(&c)

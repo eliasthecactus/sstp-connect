@@ -3,6 +3,8 @@ package main
 // Linux support exists only for automated tests.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -28,7 +30,7 @@ func openTun() (io.ReadWriteCloser, string, error) {
 
 func cleanStaleDNS() {}
 
-func configure(n netSettings, log func(string, ...any)) (func(), error) {
+func configure(n netSettings, log, _ func(string, ...any)) (func(), error) {
 	for _, a := range [][]string{{"addr", "add", n.IP.String(), "peer", n.Peer.String(), "dev", n.Name}, {"link", "set", n.Name, "mtu", fmt.Sprint(n.MTU), "up"}} {
 		if out, err := exec.Command("ip", a...).CombinedOutput(); err != nil {
 			return func() {}, fmt.Errorf("%s", out)
@@ -38,6 +40,21 @@ func configure(n netSettings, log func(string, ...any)) (func(), error) {
 	return func() {}, nil
 }
 
-var helperUID uint32
+var errMacOnly = errors.New("only on macOS")
 
-func peerIsHelper(net.Conn) bool { return true }
+type noHelper struct{}
+
+func (noHelper) install(int) error { return errMacOnly }
+func (noHelper) uninstall() error  { return errMacOnly }
+
+var helper noHelper
+
+var openHelper = func(context.Context, func()) (net.Conn, error) { return nil, errMacOnly }
+
+func helperInstalled() bool              { return false }
+func removeHelper(context.Context) error { return errMacOnly }
+func serveHelper(string) error           { return errMacOnly }
+
+func lockVPN(context.Context) (io.Closer, error) { return io.NopCloser(nil), nil }
+
+func proxySettings() string { return "" }

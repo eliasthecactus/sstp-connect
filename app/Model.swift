@@ -21,12 +21,19 @@ import UniformTypeIdentifiers
     @Published var updatePage: URL?
     @Published var updating = false
 
+    @Published var helper = false // installed, so that connecting needs no administrator password
+    @Published var openAtLogin = LoginItem.isOn
+
     @Published var pendingP12: Data? // waits for its password
     private var p12Name = ""
 
     private let agent = Agent()
     private var active: Identity? // signs for the current connection
     private var saved = Config()
+    private let network = NetworkWatch()
+    private var online = false
+    private var connectSoon = false // as soon as there is a network
+    private var wasConnected = false
 
     var busy: Bool { status.state != "disconnected" }
     var identity: Identity? { identities.first { $0.id == config.identity } }
@@ -41,12 +48,13 @@ import UniformTypeIdentifiers
             guard let self, self.busy else { return }
             self.show(Status(error: "The VPN part of the app has stopped."))
         } }
+        network.start { [weak self] online in MainActor.assumeIsolated { self?.networkChanged(online) } }
         Task { await load() }
     }
 
     // MARK: Agent
 
-    private struct Loaded: Decodable { let config: Config; let version: String; let updates: Bool }
+    private struct Loaded: Decodable { let config: Config; let version: String; let updates: Bool; let helper: Bool }
     private struct Imported: Decodable { let config: Config; let notes: [String]? }
     private struct Repacked: Decodable { let id: String; let p12: Data; let password: String; let ca: Data? }
     private struct Update: Decodable { let latest: String?; let page: String? }
@@ -59,10 +67,29 @@ import UniformTypeIdentifiers
             self.saved = r.config
             self.version = r.version
             self.updates = r.updates
+            self.helper = r.helper
             if r.config.usesPassword, r.config.savePassword { await self.loadPassword() }
             self.loaded = true
+            self.connectSoon = r.config.autoConnect
+            self.connectIfWanted()
         }
-        if updates { await checkUpdate(quiet: true) }
+        while updates {
+            await checkUpdate(quiet: true)
+            try? await Task.sleep(nanoseconds: 24 * 3600 * 1_000_000_000)
+        }
+    }
+
+    private func networkChanged(_ online: Bool) {
+        self.online = online
+        guard online else { return }
+        if busy { try? agent.send(Request(cmd: "check")) }
+        connectIfWanted()
+    }
+
+    private func connectIfWanted() {
+        guard connectSoon, online, loaded, !busy else { return }
+        connectSoon = false
+        Task { await connect() }
     }
 
     private func loadPassword() async { // not on the main thread, macOS may ask the user first
@@ -77,9 +104,23 @@ import UniformTypeIdentifiers
 
     private func show(_ s: Status) {
         status = s
-        if let e = s.error { problem = e }
-        if s.state == "connected" { problem = nil }
-        if s.state == "disconnected" { active = nil }
+        switch s.state {
+        case "connected":
+            problem = nil
+            helper = true
+            wasConnected = true
+            Notifier.prepare { [weak self] why in
+                MainActor.assumeIsolated { self?.add("macOS does not allow notifications: \(why)") }
+            }
+            Notifier.clear()
+        case "disconnected":
+            active = nil
+            problem = s.error // nothing if the user wanted it, also if there was a problem before
+            if let e = s.error, wasConnected, !NSApp.isActive { Notifier.send("The VPN is disconnected", e) }
+            wasConnected = false
+        default:
+            if let e = s.error { problem = e }
+        }
     }
 
     private func add(_ line: String) {
@@ -104,6 +145,7 @@ import UniformTypeIdentifiers
 
     func connect() async {
         guard !busy, !working else { return }
+        connectSoon = false
         working = true
         defer { working = false }
         note = nil
@@ -138,9 +180,9 @@ import UniformTypeIdentifiers
         agent.stop(done: done)
     }
 
-    /// Keeps changes when the window closes or the app ends. Incomplete settings are not an error here.
+    /// Keeps changes when the window closes or the app ends, also unfinished ones.
     func saveIfChanged() async {
-        guard loaded, config != saved, !config.server.isEmpty else { return }
+        guard loaded, config != saved else { return }
         if let c: Config = try? await agent.ask(Request(cmd: "save", config: config)) {
             config = c
             saved = c
@@ -214,6 +256,21 @@ import UniformTypeIdentifiers
 
     func reloadIdentities() {
         identities = Keychain.identities()
+    }
+
+    // MARK: System
+
+    func setOpenAtLogin(_ on: Bool) {
+        problem = nil
+        do { try LoginItem.set(on) } catch { problem = error.localizedDescription }
+        openAtLogin = LoginItem.isOn
+    }
+
+    func removeHelper() {
+        Task { await attempt {
+            let _: Bool = try await self.agent.ask(Request(cmd: "removeHelper"))
+            self.helper = false
+        } }
     }
 
     // MARK: Updates

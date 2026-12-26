@@ -53,6 +53,11 @@ struct MenuContent: View {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_: Notification) {
+        guard LoginItem.openedTheApp else { return }
+        DispatchQueue.main.async { NSApp.windows.filter(\.canBecomeMain).forEach { $0.close() } } // the menu bar is enough
+    }
+
     // Closing the window keeps the connection. The icon in the menu bar stays.
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
 

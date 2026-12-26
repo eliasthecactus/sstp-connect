@@ -23,6 +23,10 @@ struct Config: Codable, Equatable {
     var dnsServers: [String]? = []
     var dnsSuffixes: [String]? = []
     var dnsRules: [DNSRule]? = []
+    var searchDomains: [String]? = []
+    var proxy = ""
+    var requireBinding = true
+    var autoConnect = false
     var identity = ""
     var savePassword = false
     var ca: Data?
@@ -40,6 +44,7 @@ struct Status: Decodable, Equatable {
     var ip: String?
     var dns: [String]?
     var error: String?
+    var warnings: [String]?
 }
 
 struct SignRequest: Decodable {

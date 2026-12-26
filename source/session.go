@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,6 +36,8 @@ type Status struct {
 	DNS    []string `json:"dns,omitempty"`
 	Log    string   `json:"log,omitempty"`
 	Error  string   `json:"error,omitempty"`
+	// Things that do not work although the connection is up.
+	Warnings []string `json:"warnings,omitempty"`
 
 	Sign *signRequest `json:"sign,omitempty"` // a question from the helper to the agent
 }
@@ -65,9 +69,33 @@ type session struct {
 	undo    func()
 	magic   []byte
 	rejects byte
+	warned  []string
+
+	check <-chan struct{} // the Mac woke up or changed its network
+	probe time.Time       // when that was, until the server answers
 }
 
+// How long to wait. Shorter in tests.
+var (
+	setupLimit = time.Minute     // everything except the login
+	loginLimit = 3 * time.Minute // the login, which can include an approval on a phone (MFA)
+	loginIdle  = 2 * time.Minute // silence during the login
+	loginHint  = 8 * time.Second // silence after which the window mentions the phone
+	probeLimit = 10 * time.Second
+)
+
+// interrupted means that the connection ended during the login, without a clear refusal. That can be a
+// server that does not want this login, but also a network that went away.
+type interrupted struct{ error }
+
+const maxInterrupted = 5
+
 func (s *session) log(f string, a ...any) { s.report(Status{Log: fmt.Sprintf(f, a...)}) }
+
+func (s *session) warn(f string, a ...any) {
+	s.log(f, a...)
+	s.warned = append(s.warned, fmt.Sprintf(f, a...))
+}
 
 func option(t byte, v []byte) []byte { return append([]byte{t, byte(2 + len(v))}, v...) }
 
@@ -200,13 +228,6 @@ func (s *session) maybeUp() error {
 			}
 		}
 	}
-	var resolvers []DNSRule
-	if len(dns) > 0 {
-		for _, d := range s.cfg.DNSSuffixes {
-			resolvers = append(resolvers, DNSRule{d, dns})
-		}
-	}
-	resolvers = append(resolvers, s.cfg.DNSRules...)
 	tun, name, err := newTun()
 	if err != nil {
 		return fatalf("cannot create the network interface: %v", err)
@@ -214,7 +235,7 @@ func (s *session) maybeUp() error {
 	s.tun = tun
 	srv, _ := netip.ParseAddrPort(s.conn.c.RemoteAddr().String())
 	s.undo, err = setupNet(netSettings{Name: name, IP: ip, Peer: s.peerIP, MTU: s.mtu, Server: srv.Addr(),
-		Routes: planRoutes(s.cfg, ip), Exclude: s.cfg.Exclude, Resolvers: resolvers}, s.log)
+		Routes: planRoutes(s.cfg, ip), Exclude: s.cfg.Exclude, Resolvers: planDNS(s.cfg, dns), Proxy: s.cfg.Proxy}, s.log, s.warn)
 	if err != nil {
 		return fatalf("cannot configure the network: %v", err)
 	}
@@ -231,8 +252,67 @@ func (s *session) maybeUp() error {
 			}
 		}
 	}()
-	s.report(Status{State: "connected", IP: ip.String(), DNS: dns, Detail: "Connected to " + s.cfg.Server})
+	s.report(Status{State: "connected", IP: ip.String(), DNS: dns, Detail: "Connected to " + s.cfg.Server, Warnings: s.warned})
 	return nil
+}
+
+// planDNS says which names go to which servers. The domains for short names come first, because macOS
+// tries them in this order.
+func planDNS(c *Config, dns []string) []resolver {
+	own := map[string][]string{}
+	for _, r := range c.DNSRules {
+		own[r.Domain] = r.Servers
+	}
+	var out []resolver
+	add := func(domain string, search bool) {
+		servers := own[domain]
+		if servers == nil {
+			servers = dns
+		}
+		if len(servers) > 0 && !slices.ContainsFunc(out, func(r resolver) bool { return r.Domain == domain }) {
+			out = append(out, resolver{DNSRule{domain, servers}, search})
+		}
+	}
+	for _, d := range c.SearchDomains {
+		add(d, true)
+	}
+	for _, d := range c.DNSSuffixes {
+		add(d, false)
+	}
+	for _, r := range c.DNSRules {
+		add(r.Domain, false)
+	}
+	return out
+}
+
+// storeCommands writes the DNS and proxy settings in the language of scutil. All values were checked by
+// normalize, so they contain no spaces and no line breaks.
+func storeCommands(n netSettings) (cmds string, count int) {
+	var b strings.Builder
+	for i, r := range n.Resolvers {
+		fmt.Fprintf(&b, "d.init\nd.add ServerAddresses * %s\nd.add SupplementalMatchDomains * %s\nd.add SearchOrder # %d\n",
+			strings.Join(r.Servers, " "), r.Domain, 100000+i)
+		if !r.Search {
+			b.WriteString("d.add SupplementalMatchDomainsNoSearch # 1\n")
+		}
+		fmt.Fprintf(&b, "add State:/Network/Service/sstpconnect-dns%d/DNS temporary\n", i)
+	}
+	count = len(n.Resolvers)
+	if n.Proxy != "" {
+		b.WriteString("d.init\nd.add SupplementalMatchDomains * \"\"\n")
+		if strings.Contains(n.Proxy, "/") {
+			fmt.Fprintf(&b, "d.add ProxyAutoConfigEnable # 1\nd.add ProxyAutoConfigURLString %s\n", n.Proxy)
+		} else {
+			host, port, _ := strings.Cut(n.Proxy, ":")
+			for _, p := range []string{"HTTP", "HTTPS"} {
+				fmt.Fprintf(&b, "d.add %sEnable # 1\nd.add %sProxy %s\nd.add %sPort # %s\n", p, p, host, p, port)
+			}
+			b.WriteString("d.add ExcludeSimpleHostnames # 1\nd.add ExceptionsList * *.local 169.254/16\n")
+		}
+		b.WriteString("add State:/Network/Service/sstpconnect-proxy/Proxies temporary\n")
+		count++
+	}
+	return b.String(), count
 }
 
 func planRoutes(c *Config, ip netip.Addr) []string {
@@ -287,7 +367,7 @@ func (s *session) frame(b []byte) error {
 		case termReq:
 			s.ctrl(protoLCP, termAck, b[1], nil)
 			if !s.authed {
-				return fatalf("the server ended the login")
+				return interrupted{errors.New("the server ended the login")}
 			}
 			return errors.New("the server ended the connection")
 		case echoReq:
@@ -365,7 +445,7 @@ func (s *session) start() {
 
 func (s *session) run(ctx context.Context) (wasUp bool, err error) {
 	s.report(Status{State: "connecting", Detail: "Connecting to " + s.cfg.Server})
-	if s.conn, err = dialSSTP(ctx, s.cfg, s.creds); err != nil {
+	if s.conn, err = dialSSTP(ctx, s.cfg, s.creds, s.log); err != nil {
 		return false, err
 	}
 	s.start()
@@ -401,15 +481,40 @@ func (s *session) run(ctx context.Context) (wasUp bool, err error) {
 	}()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	start, lastRx, echoed, acked := time.Now(), time.Now(), false, false
+	phase, lastRx, echoed, acked, hinted := time.Now(), time.Now(), false, false, false
 	for {
 		select {
 		case <-ctx.Done():
 			s.conn.control(msgDisconnect, []byte{0, 2, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0})
 			return s.tun != nil, nil
+		case <-s.check: // is the connection still there?
+			if s.probe.IsZero() {
+				s.probe = time.Now()
+			}
+			if s.authed {
+				if err := s.conn.control(msgEchoRequest); err != nil {
+					return s.tun != nil, err
+				}
+			}
 		case <-tick.C:
-			if s.tun == nil && time.Since(start) > 60*time.Second {
+			idle, login := time.Since(lastRx), acked && !s.authed
+			switch took := time.Since(phase); {
+			case login && (idle > loginIdle || took > loginLimit):
+				return false, errors.New("the login took too long")
+			case !login && s.tun == nil && took > setupLimit:
 				return false, errors.New("the connection setup took too long")
+			case login && idle > loginHint && s.eap.last != nil && !hinted:
+				hinted = true
+				s.report(Status{State: "connecting", Detail: "Waiting for the login server. If you use a second factor, approve the login now"})
+			}
+			if !s.probe.IsZero() {
+				limit := probeLimit
+				if login { // the server can be waiting for somebody
+					limit *= 3
+				}
+				if time.Since(s.probe) > limit {
+					return s.tun != nil, errors.New("the connection did not survive sleep or a change of the network")
+				}
 			}
 			for _, n := range []*ncp{s.lcp, s.ipcp} {
 				if n.tries > 0 && !n.acked && time.Since(n.sent) > 3*time.Second {
@@ -418,7 +523,10 @@ func (s *session) run(ctx context.Context) (wasUp bool, err error) {
 					}
 				}
 			}
-			if idle := time.Since(lastRx); idle > 50*time.Second {
+			if !s.authed {
+				continue
+			}
+			if idle > 50*time.Second {
 				return s.tun != nil, errors.New("the server no longer answers")
 			} else if idle > 30*time.Second && !echoed {
 				echoed = true
@@ -429,20 +537,26 @@ func (s *session) run(ctx context.Context) (wasUp bool, err error) {
 		case p := <-in:
 			if p.err != nil {
 				if !s.authed && acked {
-					return false, fatalf("the server closed the connection during login")
+					return false, interrupted{errors.New("the server closed the connection during login")}
 				}
 				return s.tun != nil, fmt.Errorf("connection lost: %w", p.err)
 			}
 			lastRx, echoed = time.Now(), false
+			if !s.authed || p.ctl && len(p.b) >= 2 && binary.BigEndian.Uint16(p.b) == msgEchoResponse {
+				s.probe = time.Time{} // other packets can be from before the sleep
+			}
 			if !p.ctl {
-				err = s.frame(p.b)
+				before := s.authed
+				if err = s.frame(p.b); s.authed != before {
+					phase = time.Now()
+				}
 			} else if len(p.b) >= 4 {
 				switch binary.BigEndian.Uint16(p.b) {
 				case msgConnectAck:
 					if acked {
 						break
 					}
-					acked = true
+					acked, phase = true, time.Now()
 					if err = s.conn.parseAck(p.b); err == nil {
 						s.log("SSTP connected, logging in as %s", s.creds.identity)
 						err = s.sendReq(s.lcp)
@@ -467,7 +581,7 @@ func (s *session) run(ctx context.Context) (wasUp bool, err error) {
 
 // runVPN connects and reconnects. It only retries once a connection has worked, so that a
 // wrong password or certificate cannot lock an account.
-func runVPN(ctx context.Context, cfg *Config, sign signFunc, report func(Status)) {
+func runVPN(ctx context.Context, cfg *Config, sign signFunc, check <-chan struct{}, report func(Status)) {
 	fail := func(err error) { report(Status{State: "disconnected", Error: err.Error()}) }
 	if err := cfg.normalize(); err != nil {
 		fail(err)
@@ -479,32 +593,50 @@ func runVPN(ctx context.Context, cfg *Config, sign signFunc, report func(Status)
 		return
 	}
 	cleanStaleDNS()
-	worked, delay := false, 2*time.Second
+	worked, delay, cut := false, retryDelay, 0
 	for {
-		s := &session{cfg: cfg, creds: creds, report: report}
+		s := &session{cfg: cfg, creds: creds, report: report, check: check}
 		up, err := s.run(ctx)
 		if ctx.Err() != nil {
 			report(Status{State: "disconnected"})
 			return
 		}
 		if up {
-			worked, delay = true, 2*time.Second
+			worked, delay, cut = true, retryDelay, 0
 		}
 		var fe fatalError
-		if !worked || errors.As(err, &fe) {
+		var in interrupted
+		if errors.As(err, &in) {
+			cut++
+		} else {
+			cut = 0
+		}
+		if !worked || errors.As(err, &fe) || cut > maxInterrupted {
 			fail(err)
 			return
 		}
 		report(Status{State: "retrying", Error: err.Error(), Detail: "Connection lost, trying again"})
+		timer := time.NewTimer(delay)
 		select {
+		case <-timer.C:
 		case <-ctx.Done():
+		case <-check: // the network is back, so do not wait any longer
+			delay = retryDelay
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+			}
+		}
+		timer.Stop()
+		if ctx.Err() != nil {
 			report(Status{State: "disconnected"})
 			return
-		case <-time.After(delay):
 		}
 		delay = min(delay*2, time.Minute)
 	}
 }
+
+const retryDelay = 2 * time.Second
 
 // The system parts, replaced in tests that run without administrator rights.
 var (
@@ -519,7 +651,14 @@ type netSettings struct {
 	Server    netip.Addr
 	Routes    []string
 	Exclude   []string
-	Resolvers []DNSRule
+	Resolvers []resolver
+	Proxy     string // name:port or the address of a PAC file
+}
+
+// resolver is a DNS rule of the running connection. With Search, macOS also tries short names in it.
+type resolver struct {
+	DNSRule
+	Search bool
 }
 
 func covers(routes []string, a netip.Addr) bool {

@@ -452,7 +452,12 @@ func (e *eapPeer) extensions(d []byte) ([]byte, error) {
 	}
 	out := []byte{0x80, 3, 0, 2, 0, 1}
 	e.msk = e.outer.keys[:64]
-	if binding != nil {
+	if binding == nil {
+		if e.cfg.RequireBinding {
+			return nil, fatalf("the login server sent no crypto binding, so somebody could intercept the login. Only if your administrator says that the server does not support it, turn off \"Require crypto binding\"")
+		}
+		e.log("The login server sent no crypto binding")
+	} else {
 		tk := e.outer.keys[:60]
 		imck := prfPlus(tk[:40], append([]byte("Inner Methods Compound Keys"), isk...), 60)
 		ipmk, cmk := imck[:40], imck[40:60]

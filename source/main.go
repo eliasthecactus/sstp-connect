@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 )
@@ -30,10 +31,14 @@ func main() {
 	switch arg(1) {
 	case "agent": // started by the app, talks over standard input and output
 		fail(runAgent())
-	case "helper": // started as root by the agent, talks over a private socket
-		c, err := net.Dial("unix", arg(2))
+	case "serve": // started as root by launchd, talks to the agent of one user
+		fail(serveHelper(arg(2)))
+	case "install": // started as root by the agent, once
+		uid, err := strconv.Atoi(arg(2))
 		fail(err)
-		fail(runHelper(c))
+		fail(helper.install(uid))
+	case "uninstall":
+		fail(helper.uninstall())
 	case "connect": // sudo sstpconnect connect config.json [certificate.p12]
 		runCLI(arg(2), arg(3))
 	case "update":
@@ -41,9 +46,15 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Println("usage: sstpconnect update | version\n       sudo sstpconnect connect config.json [certificate.p12]")
+		fmt.Println("usage: sstpconnect update | version\n       sudo sstpconnect connect config.json [certificate.p12]\n       sudo sstpconnect uninstall")
 		os.Exit(2)
 	}
+}
+
+// agentMessage is what the agent sends to the helper after the settings.
+type agentMessage struct {
+	signAnswer
+	Check bool `json:"check,omitempty"` // the Mac woke up or changed its network
 }
 
 func runHelper(c net.Conn) error {
@@ -62,7 +73,8 @@ func runHelper(c net.Conn) error {
 	var mu sync.Mutex
 	enc := json.NewEncoder(c)
 	report := func(s Status) { mu.Lock(); enc.Encode(s); mu.Unlock() }
-	desk := &signDesk{ask: func(q signRequest) { report(Status{Sign: &q}) }}
+	desk := &signDesk{ask: func(q signRequest) { report(Status{Sign: &q}) }, done: ctx.Done()}
+	check := make(chan struct{}, 1)
 	go func() { // the agent closes the socket to disconnect, also when it dies
 		defer cancel()
 		for {
@@ -70,19 +82,43 @@ func runHelper(c net.Conn) error {
 			if err != nil {
 				return
 			}
-			var a signAnswer
-			if json.Unmarshal(line, &a) == nil {
-				desk.answer(a)
+			var m agentMessage
+			if json.Unmarshal(line, &m) != nil {
+				continue
 			}
+			if m.Check {
+				select {
+				case check <- struct{}{}:
+				default: // one is already waiting
+				}
+				continue
+			}
+			desk.answer(m.signAnswer)
 		}
 	}()
-	runVPN(ctx, cfg, desk.sign, report)
+	if os.Geteuid() == 0 {
+		lock, err := lockVPN(ctx)
+		if err != nil {
+			s := Status{State: "disconnected"}
+			if ctx.Err() == nil {
+				s.Error = err.Error()
+			}
+			report(s)
+			return nil
+		}
+		defer lock.Close()
+	}
+	runVPN(ctx, cfg, desk.sign, check, report)
 	return nil
 }
 
 func runCLI(path, p12 string) {
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: this needs administrator rights, put sudo in front")
+		os.Exit(1)
+	}
 	b, err := os.ReadFile(path)
-	cfg := &Config{}
+	cfg := &Config{RequireBinding: true}
 	if err == nil {
 		err = json.Unmarshal(b, cfg)
 	}
@@ -101,8 +137,14 @@ func runCLI(path, p12 string) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	lock, err := lockVPN(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ERROR:", err)
+		os.Exit(1)
+	}
+	defer lock.Close()
 	failed := false
-	runVPN(ctx, cfg, nil, func(s Status) {
+	runVPN(ctx, cfg, nil, nil, func(s Status) {
 		switch {
 		case s.Error != "":
 			failed = s.State == "disconnected" // a lost connection is tried again

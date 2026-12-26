@@ -48,7 +48,9 @@ main() {
 		say "SSTP Connect $latest is already installed."
 		return
 	fi
-	if pgrep -f "$APP/Contents/MacOS/sstpconnect helper" >/dev/null; then
+	# The second name is from before version 0.5.0.
+	if pgrep -f '^/Library/PrivilegedHelperTools/local\.sstpconnect\.helper serve' >/dev/null ||
+		pgrep -f "$APP/Contents/MacOS/sstpconnect helper" >/dev/null; then
 		die "SSTP Connect is connected. Disconnect first."
 	fi
 

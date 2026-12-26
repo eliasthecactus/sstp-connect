@@ -1,16 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -65,7 +67,8 @@ func (u *utun) Write(p []byte) (int, error) {
 
 func (u *utun) Close() error { return u.f.Close() }
 
-func sh(name string, args ...string) (string, error) {
+// sh runs a program of macOS. Replaced in tests.
+var sh = func(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%s %s: %s", filepath.Base(name), strings.Join(args, " "), strings.TrimSpace(string(out)))
@@ -76,18 +79,43 @@ func sh(name string, args ...string) (string, error) {
 const resolverDir = "/etc/resolver"
 const marker = "# created by SSTP Connect"
 
+// cleanStaleDNS removes the files that versions up to 0.4.0 left behind after a crash.
 func cleanStaleDNS() {
 	files, _ := filepath.Glob(resolverDir + "/*")
+	found := false
 	for _, f := range files {
 		if b, err := os.ReadFile(f); err == nil && strings.HasPrefix(string(b), marker) {
 			os.Remove(f)
+			found = true
 		}
+	}
+	if found {
+		flushDNS()
 	}
 }
 
 func flushDNS() {
 	sh("/usr/bin/dscacheutil", "-flushcache")
 	sh("/usr/bin/killall", "-HUP", "mDNSResponder")
+}
+
+var errRouteExists = errors.New("this route exists already")
+
+// route changes the routing table. The program ends with exit code 0 even if it could not do
+// anything, so its output has to be read.
+func route(args ...string) error {
+	out, err := sh("/sbin/route", append([]string{"-n"}, args...)...)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(out, "File exists") {
+		return errRouteExists
+	}
+	if _, why, failed := strings.Cut(out, "writing to routing socket: "); failed {
+		why, _, _ = strings.Cut(why, "\n")
+		return fmt.Errorf("route %s: %s", strings.Join(args, " "), why)
+	}
+	return nil
 }
 
 // nextHop returns how the Mac reaches an address now, as arguments for the route command.
@@ -111,7 +139,7 @@ func nextHop(addr string) ([]string, error) {
 	return nil, errors.New("no route to " + addr)
 }
 
-func configure(n netSettings, log func(string, ...any)) (undo func(), err error) {
+func configure(n netSettings, log, warn func(string, ...any)) (undo func(), err error) {
 	var undos []func()
 	undo = func() {
 		for i := len(undos) - 1; i >= 0; i-- {
@@ -125,74 +153,109 @@ func configure(n netSettings, log func(string, ...any)) (undo func(), err error)
 	if _, err = sh("/sbin/ifconfig", n.Name, "inet", n.IP.String(), peer.String(), "netmask", "255.255.255.255", "mtu", fmt.Sprint(n.MTU), "up"); err != nil {
 		return undo, err
 	}
-	direct := append([]string(nil), n.Exclude...)
-	if covers(n.Routes, n.Server) {
-		direct = append(direct, n.Server.String()+"/32")
+	// add is only undone if it worked. A route that was there before belongs to somebody else.
+	add := func(r string, to []string) error {
+		err := route(append([]string{"add", "-net", r}, to...)...)
+		if err == nil {
+			undos = append(undos, func() { route(append([]string{"delete", "-net", r}, to...)...) })
+		}
+		return err
+	}
+	direct := slices.Clone(n.Exclude)
+	if server := n.Server.String() + "/32"; covers(n.Routes, n.Server) && !slices.Contains(direct, server) {
+		direct = append(direct, server)
 	}
 	for _, r := range direct {
 		addr, _, _ := strings.Cut(r, "/")
 		hop, err := nextHop(addr)
-		if err != nil {
-			return undo, err
+		if err == nil {
+			err = add(r, hop)
 		}
-		if _, err := sh("/sbin/route", append([]string{"-n", "add", "-net", r}, hop...)...); err != nil {
-			log("%v", err)
+		if err != nil && err != errRouteExists { // if it exists, the way there is already the right one
+			warn("%s could not be kept outside the VPN: %v", r, err)
 			continue
 		}
-		undos = append(undos, func() { sh("/sbin/route", append([]string{"-n", "delete", "-net", r}, hop...)...) })
 		log("Outside the VPN: %s", r)
 	}
 	for _, r := range n.Routes {
-		if _, err := sh("/sbin/route", "-n", "add", "-net", r, "-interface", n.Name); err != nil {
-			log("%v", err)
-			continue
+		switch err := add(r, []string{"-interface", n.Name}); err {
+		case nil:
+			log("Route %s", r)
+		case errRouteExists:
+			warn("%s does not go through the VPN, because your own network or another VPN already uses it.", r)
+		default:
+			warn("%s does not go through the VPN: %v", r, err)
 		}
-		undos = append(undos, func() { sh("/sbin/route", "-n", "delete", "-net", r, "-interface", n.Name) })
-		log("Route %s", r)
 	}
+	n.Resolvers = slices.DeleteFunc(slices.Clone(n.Resolvers), func(r resolver) bool {
+		f := filepath.Join(resolverDir, r.Domain)
+		_, err := os.Lstat(f)
+		if err == nil {
+			warn("%s already exists and was left alone.", f)
+		}
+		return err == nil
+	})
 	if len(n.Resolvers) == 0 {
 		log("No DNS settings applied (no server or domain known)")
+	}
+	cmds, count := storeCommands(n)
+	if count == 0 {
 		return undo, nil
 	}
-	if err := os.MkdirAll(resolverDir, 0o755); err != nil {
+	stop, err := publish(cmds, count)
+	if err != nil {
 		return undo, err
 	}
-	for _, r := range n.Resolvers { // macOS uses the longest domain that fits a name
-		f := filepath.Join(resolverDir, r.Domain)
-		if _, err := os.Lstat(f); err == nil {
-			log("%s already exists and was left alone", f)
-			continue
-		}
-		body := marker + "\n"
-		for _, d := range r.Servers {
-			body += "nameserver " + d + "\n"
-		}
-		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
-			return undo, err
-		}
-		undos = append(undos, func() { os.Remove(f); flushDNS() })
+	undos = append(undos, func() { stop(); flushDNS() })
+	for _, r := range n.Resolvers {
 		log("DNS for %s via %s", r.Domain, strings.Join(r.Servers, ", "))
+	}
+	if n.Proxy != "" {
+		log("Proxy %s", n.Proxy)
 	}
 	flushDNS()
 	return undo, nil
 }
 
-var helperUID uint32 // root, changed in tests
+const storeKey = "State:/Network/Service/sstpconnect-"
 
-// peerIsHelper checks that the program on the other side of the socket runs as root.
-func peerIsHelper(c net.Conn) bool {
-	uc, ok := c.(*net.UnixConn)
-	if !ok {
-		return false
-	}
-	raw, err := uc.SyscallConn()
+// publish puts entries into the settings of the running system. They are temporary: macOS removes
+// them as soon as scutil ends, also if this program crashes.
+var publish = func(cmds string, count int) (stop func(), err error) {
+	c := exec.Command("/usr/sbin/scutil")
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	in, err := c.StdinPipe()
 	if err != nil {
-		return false
+		return nil, err
 	}
-	ok = false
-	raw.Control(func(fd uintptr) {
-		cred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
-		ok = err == nil && cred.Uid == helperUID
-	})
-	return ok
+	if err := c.Start(); err != nil {
+		return nil, err
+	}
+	stop = func() { in.Close(); c.Wait() }
+	if _, err := io.WriteString(in, cmds); err != nil {
+		stop()
+		return nil, err
+	}
+	for range 30 {
+		if list, err := listStore(); err == nil && strings.Count(list, storeKey) >= count {
+			return stop, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	stop()
+	return nil, fmt.Errorf("macOS does not accept the DNS settings: %s", strings.TrimSpace(out.String()))
+}
+
+func listStore() (string, error) {
+	c := exec.Command("/usr/sbin/scutil")
+	c.Stdin = strings.NewReader("list " + storeKey + ".*\nquit\n")
+	b, err := c.Output()
+	return string(b), err
+}
+
+// proxySettings returns the proxy settings of this Mac as text.
+func proxySettings() string {
+	out, _ := sh("/usr/sbin/scutil", "--proxy")
+	return out
 }

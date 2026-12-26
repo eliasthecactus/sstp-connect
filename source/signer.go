@@ -65,6 +65,7 @@ type signDesk struct {
 	next int
 	open map[int]chan signAnswer
 	ask  func(signRequest)
+	done <-chan struct{} // closed when the user disconnects
 }
 
 func (d *signDesk) sign(scheme string, digest []byte) ([]byte, error) {
@@ -85,6 +86,8 @@ func (d *signDesk) sign(scheme string, digest []byte) ([]byte, error) {
 			return nil, errors.New(a.Error)
 		}
 		return a.Sig, nil
+	case <-d.done:
+		return nil, errors.New("disconnected")
 	case <-time.After(45 * time.Second):
 		return nil, errors.New("the Keychain did not answer")
 	}

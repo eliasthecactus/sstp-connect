@@ -61,11 +61,4 @@ enum LoginItem {
             throw AppError("Allow SSTP Connect in the System Settings under Login Items.")
         }
     }
-
-    /// True if macOS opened the app at login, not the user.
-    static var openedTheApp: Bool {
-        let e = NSAppleEventManager.shared().currentAppleEvent
-        return e?.eventID == AEEventID(kAEOpenApplication)
-            && e?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-    }
 }

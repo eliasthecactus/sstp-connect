@@ -19,8 +19,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/connected-dark.png">
-    <img src="docs/connected-light.png" width="400" alt="The window of the app while it is connected">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/panel-dark.png">
+    <img src="docs/panel-light.png" width="360" alt="The panel in the menu bar while the VPN is connected">
   </picture>
   &nbsp;
   <picture>
@@ -60,7 +60,7 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 | **No password to connect** | macOS asks for the administrator password once. After that, one click is enough. |
 | **Reconnects** | Notices a lost connection, also after sleep or in another network, and connects again by itself. |
 | **Cleans up** | Removes its routes and DNS settings when you disconnect or quit. |
-| **Menu bar** | Shows the state, connects and disconnects. The window can stay closed, and the app can open at login. |
+| **Menu bar app** | One click on the shield shows the state and connects. No window, no icon in the Dock, and it can open at login. |
 | **Signed updates** | Finds new releases on GitHub and installs them with one click. |
 
 ## Requirements
@@ -111,10 +111,10 @@ install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
 <summary>Check the signature of a download yourself</summary>
 
 ```bash
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.0/SSTP-Connect-0.5.0.zip
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.0/SSTP-Connect-0.5.0.zip.sig
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.1/SSTP-Connect-0.5.1.zip
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.1/SSTP-Connect-0.5.1.zip.sig
 curl -fsSLO https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/source/update_key.pub
-openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.5.0.zip.sig SSTP-Connect-0.5.0.zip
+openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.5.1.zip.sig SSTP-Connect-0.5.1.zip
 ```
 
 The answer must be `Verified OK`.
@@ -185,8 +185,8 @@ You can skip this for a login with user name and password.
   </picture>
 </p>
 
-1. Open **SSTP Connect** and click **Load Intune Profile**. The app fills in the fields and tells you what
-   it had to skip.
+1. Open **SSTP Connect**. The first time, it shows its settings. Later, click the shield in the menu bar and
+   then **Settings**. Click **Load Intune Profile**. The app fills in the fields and tells you what it had to skip.
 2. Click **Import .p12** and enter the password of the file. The key moves to your Keychain. You need the
    password only this once, and you can delete the file afterwards.
 3. If your company has its own root CA that the Mac does not know, choose its certificate under
@@ -200,25 +200,28 @@ page, or run `ping` with the name of an internal server.
 
 ## Everyday use
 
-- **Close the window** whenever you like. The connection stays up, and the shield in the menu bar opens the
-  window again.
+- **Click the shield in the menu bar** to see the state, connect or disconnect. A click anywhere else closes the
+  panel. The connection stays up, also when you close the settings.
+- **If you do not see the shield,** there is probably no space for it in the menu bar, for example next to the
+  notch. Open the app again to get to its window.
 - **Quit** disconnects first. The same happens if the app crashes.
 - **After sleep or a change of the network,** the app checks the connection and notices within about 10 seconds
   if it is lost. If the server stops answering for another reason, it takes about 50 seconds. The app then tries
   again after 2 seconds, and waits longer each time, up to a minute, or until there is a network again.
-- **If the VPN ends for good** while you use another app, you get a notification.
-- **To connect by itself,** turn on **Open at login** and **Connect when the app opens** in the tab **General**.
-  The window then stays closed.
+- **If the VPN ends for good** or cannot connect while you use another app, you get a notification.
+- **To connect by itself,** turn on **Open at login** and **Connect when the app opens** in the tab **General**
+  of the settings.
 - **If you approve logins on a phone (MFA),** you have up to two minutes, if the server waits that long.
 - **Settings are locked while you are connected.** Disconnect to change them.
 
 | Shield in the menu bar | Meaning |
 | --- | --- |
 | Outline | Disconnected |
+| Outline with an exclamation mark | Disconnected after an error, the panel shows it |
 | Two arrows in a circle | Connecting or reconnecting |
 | Filled | Connected |
 
-| Shortcut | Action |
+| Shortcut in the settings | Action |
 | --- | --- |
 | <kbd>⌘</kbd> <kbd>K</kbd> | Connect or disconnect |
 | <kbd>⌘</kbd> <kbd>O</kbd> | Load an Intune profile |
@@ -437,7 +440,7 @@ runs as root:
 flowchart TB
     subgraph mac [Your Mac]
         key[("Keychain")]
-        app["<b>App</b><br>window and menu bar"]
+        app["<b>App</b><br>menu bar and settings"]
         agent["<b>Agent</b><br>settings and updates"]
         helper["<b>Helper</b><br>runs as root"]
         net["utun interface, routes, DNS"]
@@ -531,7 +534,7 @@ with a real RRAS and NPS server. Does something not work with yours? Please
 
 | File | Contents |
 | --- | --- |
-| `App.swift`, `ContentView.swift` | Window, menus, icon in the menu bar |
+| `App.swift`, `ContentView.swift` | Icon and panel in the menu bar, settings window |
 | `Model.swift` | State and actions of the window |
 | `Agent.swift` | Talks to the agent |
 | `System.swift` | Network changes, notifications, opening at login |

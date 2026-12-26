@@ -9,7 +9,7 @@ extension Model {
         switch status.state {
         case "connected": return "lock.shield.fill"
         case "connecting", "retrying": return "arrow.triangle.2.circlepath"
-        default: return "lock.shield"
+        default: return problem == nil ? "lock.shield" : "exclamationmark.shield"
         }
     }
 
@@ -21,9 +21,13 @@ extension Model {
         }
     }
 
+    var action: String {
+        ["connected": "Disconnect", "connecting": "Cancel", "retrying": "Cancel"][status.state] ?? "Connect"
+    }
+
     var subtitle: String {
         if status.state == "connected" {
-            return ([status.ip].compactMap { $0 } + (status.dns.map { $0.isEmpty ? [] : ["DNS " + $0.joined(separator: ", ")] } ?? [])).joined(separator: ", ")
+            return ([status.ip].compactMap { $0 } + (status.dns.map { $0.isEmpty ? [] : ["DNS " + $0.joined(separator: ", ")] } ?? [])).joined(separator: "\n")
         }
         if let d = status.detail, !d.isEmpty { return d }
         return config.server.isEmpty ? "Not set up yet" : config.server
@@ -46,38 +50,59 @@ private struct Field: View {
     }
 }
 
+/// The content of the settings window.
 struct ContentView: View {
     @EnvironmentObject private var model: Model
+    @State private var tab = "Login"
 
     var body: some View {
+        if #available(macOS 14, *) {
+            content.toolbar { ToolbarItem(placement: .principal) { tabs } }
+        } else {
+            VStack(spacing: 0) { tabs.padding(.vertical, 10); content }
+        }
+    }
+
+    // Not a TabView: some versions of macOS draw an old-fashioned box around it.
+    private var tabs: some View {
+        Picker("Settings", selection: $tab) {
+            ForEach(["Login", "Network", "General", "Log"], id: \.self) { Text($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             if let latest = model.latest { UpdateBar(latest: latest) }
             Header()
             Divider()
-            TabView {
-                LoginTab().tabItem { Text("Login") }
-                NetworkTab().tabItem { Text("Network") }
-                GeneralTab().tabItem { Text("General") }
-                LogTab().tabItem { Text("Log") }
+            Group {
+                switch tab {
+                case "Network": NetworkTab()
+                case "General": GeneralTab()
+                case "Log": LogTab()
+                default: LoginTab()
+                }
             }
-            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 460, minHeight: 480)
         .sheet(isPresented: Binding(get: { model.pendingP12 != nil }, set: { if !$0 { model.pendingP12 = nil } })) { PasswordSheet() }
-        .onDisappear { Task { await model.saveIfChanged() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.reloadIdentities() }
     }
 }
 
-private struct UpdateBar: View {
+struct UpdateBar: View {
     @EnvironmentObject private var model: Model
     let latest: String
 
     var body: some View {
         HStack {
             Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
-            Text("Version \(latest) is available.")
-            if let page = model.updatePage { Link("What is new", destination: page) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Version \(latest) is available")
+                if let page = model.updatePage { Link("What is new", destination: page).font(.callout) }
+            }
             Spacer()
             Button(model.updating ? "Updating…" : "Update") { model.update() }
                 .disabled(model.updating || model.busy)
@@ -88,7 +113,7 @@ private struct UpdateBar: View {
     }
 }
 
-private struct Header: View {
+struct Header: View {
     @EnvironmentObject private var model: Model
 
     var body: some View {
@@ -100,7 +125,7 @@ private struct Header: View {
                     Text(model.subtitle).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 Spacer()
-                Button(model.busy ? "Disconnect" : "Connect") { model.toggle() }
+                Button(model.action) { model.toggle() }
                     .controlSize(.large)
                     .buttonStyle(.borderedProminent)
                     .disabled(!model.loaded || model.working || model.updating)
@@ -330,7 +355,7 @@ private struct LogTab: View {
                 .disabled(model.log.isEmpty)
             }
         }
-        .padding(12)
+        .padding(20)
     }
 }
 

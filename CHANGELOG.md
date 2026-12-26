@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 (26.12.2026)
+
+### Changed
+
+- SSTP Connect is a menu bar app now. A click on the shield opens a small panel with the state, **Connect** and
+  error messages. The settings have their own window.
+- The app is in the Dock only while the settings are open. Tools that quit apps after their last window, like
+  Vorssaint, leave it and your connection alone.
+- The shield shows an exclamation mark after an error. You also get a notification if a connection fails while
+  neither the panel nor the settings are in front.
+
 ## 0.5.0 (26.12.2026)
 
 ### Added

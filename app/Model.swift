@@ -73,6 +73,7 @@ import UniformTypeIdentifiers
             self.connectSoon = r.config.autoConnect
             self.connectIfWanted()
         }
+        if !loaded || config.server.isEmpty { SettingsWindow.shared.show() } // nothing to connect to yet
         while updates {
             await checkUpdate(quiet: true)
             try? await Task.sleep(nanoseconds: 24 * 3600 * 1_000_000_000)
@@ -116,7 +117,9 @@ import UniformTypeIdentifiers
         case "disconnected":
             active = nil
             problem = s.error // nothing if the user wanted it, also if there was a problem before
-            if let e = s.error, wasConnected, !NSApp.isActive { Notifier.send("The VPN is disconnected", e) }
+            if let e = s.error, NSApp.keyWindow == nil { // neither the panel nor the settings are in front
+                Notifier.send(wasConnected ? "The VPN is disconnected" : "The VPN could not connect", e)
+            }
             wasConnected = false
         default:
             if let e = s.error { problem = e }

@@ -88,20 +88,23 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 
 ## Install
 
-This is for the Mac. For Linux, see [Linux](#linux).
-
 ### With the script
 
-Paste this into the Terminal. It installs the latest release in `/Applications`. Run it again to update.
+Paste this into the terminal, on macOS or Linux. Run it again to update.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/install.sh | sh
 ```
 
-[The script](install.sh) checks the signature of the release and changes nothing if it is wrong. To
-install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
+| | Installs to | Open it with | Other folder |
+| --- | --- | --- | --- |
+| **macOS** | `/Applications` | **SSTP Connect** in the applications folder | `APP_DIR=~/Applications` in front of `sh` |
+| **Linux** | `~/.local/bin` | `sstpconnect`, or **SSTP Connect** in the menu | `BIN_DIR=~/bin` in front of `sh` |
 
-### By hand
+[The script](install.sh) checks the signature of the release and changes nothing if it is wrong. On Linux, run it
+without `sudo`. What Linux needs is under [Linux](#linux).
+
+### By hand on macOS
 
 1. Download `SSTP-Connect-<version>.zip` from the [latest release](https://github.com/eliasthecactus/sstp-connect/releases/latest) and open it.
 2. Move **SSTP Connect** to your applications folder.
@@ -111,6 +114,32 @@ install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
    ```bash
    xattr -dr com.apple.quarantine "/Applications/SSTP Connect.app"
    ```
+
+### By hand on Linux
+
+1. Download `sstpconnect-<version>-linux-amd64.tar.gz` from the
+   [latest release](https://github.com/eliasthecactus/sstp-connect/releases/latest). For an ARM processor, take
+   `arm64`, also in the commands below.
+2. Unpack it in the folder of the download:
+
+   ```bash
+   tar -xzf sstpconnect-*-linux-amd64.tar.gz
+   ```
+
+3. Copy the program:
+
+   ```bash
+   install -D sstpconnect-*-linux-amd64/sstpconnect ~/.local/bin/sstpconnect
+   ```
+
+4. Open the settings:
+
+   ```bash
+   ~/.local/bin/sstpconnect
+   ```
+
+If `sstpconnect` alone is not found, log in again, or add `~/.local/bin` to your `PATH`. Only the script adds the
+entry in the menu.
 
 <details>
 <summary>Check the signature of a download yourself</summary>
@@ -122,21 +151,33 @@ curl -fsSLO https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/s
 openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.5.1.zip.sig SSTP-Connect-0.5.1.zip
 ```
 
-The answer must be `Verified OK`.
+The answer must be `Verified OK`. For Linux, use the name of the `.tar.gz` file instead.
 
 </details>
 
 ### From the source
 
-You need Go 1.26 or later, and Xcode or its command line tools.
+You need Go 1.26 or later, and on macOS also Xcode or its command line tools.
 
 ```bash
 git clone https://github.com/eliasthecactus/sstp-connect.git
 cd sstp-connect
+```
+
+On macOS, this builds the app and copies it to `/Applications`:
+
+```bash
 make install
 ```
 
-### Uninstall
+On Linux, this builds the packages in `dist`. Install yours as described under [By hand on Linux](#by-hand-on-linux):
+
+```bash
+make linux
+cd dist
+```
+
+### Uninstall on macOS
 
 Quit the app, then remove its helper and the app:
 
@@ -150,6 +191,23 @@ rm -rf "/Applications/SSTP Connect.app" ~/Library/"Application Support"/"SSTP Co
 
 Your certificate stays in the Keychain. To remove it, open **Keychain Access**, delete it under
 **My Certificates**, and delete the entry *SSTP Connect* under **Passwords** if there is one.
+
+### Uninstall on Linux
+
+Disconnect and remove the helper and the service. This asks for your password:
+
+```bash
+sstpconnect uninstall
+```
+
+Then remove the program, its menu entry and icon:
+
+```bash
+rm -rf ~/.local/bin/sstpconnect ~/.local/share/sstpconnect ~/.local/share/applications/sstpconnect.desktop ~/.local/share/icons/hicolor/256x256/apps/sstpconnect.png
+```
+
+Your settings and certificates stay in `~/.config/sstpconnect`. Delete this folder too if you do not need them
+anymore, and the entries of *SSTP Connect* in your keyring.
 
 ## First connection
 
@@ -463,9 +521,9 @@ current Ubuntu and Fedora.
 curl -fsSL https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/install.sh | sh
 ```
 
-The script checks the signature of the release and installs to `~/.local/bin`, without administrator rights. Run it
-again to update. It also adds **SSTP Connect** to the menu of your desktop. Or build it yourself with `make linux`,
-which needs Go 1.26 or later, and find it in `dist`.
+It installs to `~/.local/bin`, without administrator rights, and adds **SSTP Connect** to the menu of your desktop.
+There are also commands to install it [by hand](#by-hand-on-linux), [from the source](#from-the-source), and to
+[uninstall](#uninstall-on-linux) it.
 
 ### Connect the first time
 

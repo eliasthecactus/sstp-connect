@@ -183,10 +183,10 @@ const usage = `usage: sstpconnect                     open the settings
        sstpconnect up | down | status | log
        sstpconnect certificate file.p12
        sstpconnect update | version
-       sudo sstpconnect uninstall       remove the helper
+       sstpconnect uninstall           remove the helper and the service
 Without the background service:
        sstpconnect import profile.xml [root-ca.pem] > config.json
-       sudo sstpconnect connect config.json [certificate.p12]`
+       sudo $(command -v sstpconnect) connect config.json [certificate.p12]`
 
 // systemCommand runs the commands that exist only on Linux.
 func systemCommand(arg func(int) string) (done bool, err error) {
@@ -209,6 +209,11 @@ func systemCommand(arg func(int) string) (done bool, err error) {
 			return false, nil
 		}
 		err = notRoot(func() error { return runCertificate(arg(2)) })
+	case "uninstall":
+		if os.Geteuid() == 0 { // only the helper
+			return false, nil
+		}
+		err = runUninstall()
 	case "service": // started by systemd for the user
 		err = runService()
 	case "cleanup": // started as root by systemd, after the helper has ended

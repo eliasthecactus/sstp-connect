@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -485,4 +486,82 @@ func TestServiceNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("close 7")
+}
+
+func TestLinuxInstallScript(t *testing.T) {
+	for _, tool := range []string{"curl", "openssl", "tar"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip("needs ", tool)
+		}
+	}
+	desktop, err := os.ReadFile("../packaging/sstpconnect.desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local/bin")
+	for _, x := range []struct {
+		offered, contains string
+		change            bool
+		want              string
+	}{
+		{"0.10.0", "0.10.0", false, "Installed SSTP Connect 0.10.0"},
+		{"0.10.0", "0.10.0", false, "already installed"},
+		{"0.11.0", "0.11.0", true, "the signature is wrong"},
+		{"0.11.0", "0.9.0", false, "contains another version"},
+		{"0.11.0", "0.11.0", false, "Updated SSTP Connect from 0.10.0 to 0.11.0"},
+	} {
+		name := "sstpconnect-" + x.offered + "-linux-" + runtime.GOARCH
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		w := tar.NewWriter(z)
+		for n, text := range map[string]string{"sstpconnect": "#!/bin/sh\necho " + x.contains + "\n", "sstpconnect.desktop": string(desktop), "sstpconnect.png": "x", "licenses/a.txt": "x"} {
+			w.WriteHeader(&tar.Header{Name: name + "/" + n, Mode: 0o755, Size: int64(len(text)), Typeflag: tar.TypeReg})
+			w.Write([]byte(text))
+		}
+		w.Close()
+		z.Close()
+		file := b.Bytes()
+		h := sha256.Sum256(file)
+		sig, _ := ecdsa.SignASN1(rand.Reader, key, h[:])
+		if x.change {
+			file[len(file)-1] ^= 1
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch strings.TrimPrefix(r.URL.Path, "/o/r/") {
+			case "releases/latest":
+				http.Redirect(w, r, "/o/r/releases/tag/v"+x.offered, http.StatusFound)
+			case "releases/tag/v" + x.offered:
+			case "releases/download/v" + x.offered + "/" + name + ".tar.gz":
+				w.Write(file)
+			case "releases/download/v" + x.offered + "/" + name + ".tar.gz.sig":
+				w.Write(sig)
+			case "main/source/update_key.pub":
+				pem.Encode(w, &pem.Block{Type: "PUBLIC KEY", Bytes: der})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		c := exec.Command("/bin/sh", "../install.sh")
+		c.Env = []string{"HOME=" + home, "REPO=o/r", "SSTP_TEST_URL=" + srv.URL, "PATH=/usr/local/bin:/usr/bin:/bin"}
+		out, err := c.CombinedOutput()
+		srv.Close()
+		if !strings.Contains(string(out), x.want) || (err != nil) != strings.Contains(string(out), "ERROR:") {
+			t.Fatalf("%+v: %v\n%s", x, err, out)
+		}
+	}
+	if b, _ := exec.Command(filepath.Join(bin, "sstpconnect"), "version").Output(); string(b) != "0.11.0\n" {
+		t.Errorf("installed: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, ".local/share/applications/sstpconnect.desktop")); !strings.Contains(string(b), `Exec="`+bin+`/sstpconnect"`) {
+		t.Errorf("menu entry: %s", b)
+	}
+	if files, _ := os.ReadDir(bin); len(files) != 1 {
+		t.Error("left behind: ", files)
+	}
 }

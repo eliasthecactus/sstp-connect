@@ -46,12 +46,16 @@ zip: app ## Build the app and pack it as a zip
 build/linux-%: FORCE
 	mkdir -p dist "$@/$(LINUX)-$*/licenses"
 	cd source && CGO_ENABLED=0 GOOS=linux GOARCH=$* go build -trimpath -ldflags "$(LDFLAGS)" -o "../$@/$(LINUX)-$*/sstpconnect" .
+	cp packaging/sstpconnect.desktop "$@/$(LINUX)-$*/"
+	cp docs/icon.png "$@/$(LINUX)-$*/sstpconnect.png"
 	cp LICENSE "$@/$(LINUX)-$*/licenses/sstp-connect.txt"
 	cp source/vendor/golang.org/x/crypto/LICENSE "$@/$(LINUX)-$*/licenses/golang-x.txt"
-	cp source/vendor/software.sslmate.com/src/go-pkcs12/LICENSE "$@/$(LINUX)-$*/licenses/go-pkcs12.txt"
-	COPYFILE_DISABLE=1 tar --numeric-owner -czf "dist/$(LINUX)-$*.tar.gz" -C "$@" "$(LINUX)-$*"
+	cd source/vendor && for l in $$(find github.com software.sslmate.com -name 'LICENSE*'); do \
+		cp "$$l" "../../$@/$(LINUX)-$*/licenses/$$(dirname "$$l" | tr / -).txt" || exit 1; \
+	done
+	COPYFILE_DISABLE=1 tar --no-xattrs --numeric-owner -czf "dist/$(LINUX)-$*.tar.gz" -C "$@" "$(LINUX)-$*"
 
-linux: build/linux-amd64 build/linux-arm64 ## Build and pack the command line program for Linux
+linux: build/linux-amd64 build/linux-arm64 ## Build and pack the program for Linux
 
 sign: ## Sign the zip and the files for Linux with the update key
 	for f in "$(ZIP)" $(wildcard dist/$(LINUX)-*.tar.gz); do \

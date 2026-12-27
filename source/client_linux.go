@@ -356,6 +356,26 @@ func runLog() error {
 	return nil
 }
 
+// runUninstall removes everything except the settings and the program itself.
+func runUninstall() error {
+	r, err := dialService(false, func(answer) {})
+	if err == nil {
+		defer r.close()
+		if err := r.ask(request{Cmd: "quit"}, nil); err != nil {
+			return err
+		}
+	}
+	if err := removeUnit(); err != nil {
+		return err
+	}
+	if err := asRoot("uninstall"); err != nil {
+		return err
+	}
+	dir, err := settingsPath()
+	fmt.Println("The helper and the service are removed. Your settings are still in " + shortPath(dir))
+	return err
+}
+
 // runCertificate imports a .p12 file and uses it for the login.
 func runCertificate(path string) error {
 	data, err := os.ReadFile(path)

@@ -191,6 +191,23 @@ WantedBy=graphical-session.target
 	return err
 }
 
+func removeUnit() error {
+	dir, err := userUnits()
+	if err != nil {
+		return err
+	}
+	if startsAtLogin() {
+		if err := setStartAtLogin(false); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, serviceUnit)); err != nil {
+		return nil // there is none
+	}
+	_, err = sh("systemctl", "--user", "daemon-reload")
+	return err
+}
+
 func startsAtLogin() bool {
 	dir, err := userUnits()
 	if err != nil {

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SSTP Connect
+Comment=VPN client for Microsoft RRAS
+Exec="PROGRAM"
+Icon=sstpconnect
+Terminal=true
+Categories=Network;
+Keywords=VPN;SSTP;

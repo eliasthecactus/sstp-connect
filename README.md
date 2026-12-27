@@ -145,10 +145,10 @@ entry in the menu.
 <summary>Check the signature of a download yourself</summary>
 
 ```bash
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.1/SSTP-Connect-0.5.1.zip
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.1/SSTP-Connect-0.5.1.zip.sig
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.6.0/SSTP-Connect-0.6.0.zip
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.6.0/SSTP-Connect-0.6.0.zip.sig
 curl -fsSLO https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/source/update_key.pub
-openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.5.1.zip.sig SSTP-Connect-0.5.1.zip
+openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.6.0.zip.sig SSTP-Connect-0.6.0.zip
 ```
 
 The answer must be `Verified OK`. For Linux, use the name of the `.tar.gz` file instead.

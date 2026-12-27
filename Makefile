@@ -1,4 +1,4 @@
-VERSION := 0.5.1
+VERSION := 0.6.0
 # The GitHub repository that the app asks for updates.
 REPO    ?= eliasthecactus/sstp-connect
 # The private key that signs releases. Keep it out of the repository.

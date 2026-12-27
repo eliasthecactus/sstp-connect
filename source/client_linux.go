@@ -40,7 +40,10 @@ type remote struct {
 	open map[int]chan answer
 }
 
-var errNotRunning = errors.New("the service does not run")
+var (
+	errNotRunning = errors.New("the service does not run")
+	errStopped    = errors.New("the background service has stopped")
+)
 
 // dialService connects to the service. It starts it if it does not run yet and start is true.
 func dialService(start bool, news func(answer)) (*remote, error) {
@@ -126,22 +129,40 @@ func (r *remote) ask(q request, result any) error {
 	_, err := r.c.Write(jsonLine(q))
 	r.mu.Unlock()
 	if err != nil {
-		return errors.New("the background service has stopped")
+		return errStopped
+	}
+	var a answer
+	select {
+	case a = <-ch:
+	case <-r.ended:
+		select {
+		case a = <-ch: // it answered before it ended
+		default:
+			return errStopped
+		}
+	}
+	if a.Ask {
+		return needPassword{a.Error}
+	}
+	if a.Error != "" {
+		return errors.New(a.Error)
+	}
+	if result == nil {
+		return nil
+	}
+	return json.Unmarshal(a.Result, result)
+}
+
+// quit ends the service, if there is no connection. It can be gone before it has answered.
+func (r *remote) quit() error {
+	if err := r.ask(request{Cmd: "quit"}, nil); err != nil && err != errStopped {
+		return err
 	}
 	select {
-	case a := <-ch:
-		if a.Ask {
-			return needPassword{a.Error}
-		}
-		if a.Error != "" {
-			return errors.New(a.Error)
-		}
-		if result == nil {
-			return nil
-		}
-		return json.Unmarshal(a.Result, result)
 	case <-r.ended:
-		return errors.New("the background service has stopped")
+		return nil
+	case <-time.After(5 * time.Second):
+		return errors.New("the background service does not end")
 	}
 }
 
@@ -158,10 +179,9 @@ func openService(window bool, news func(answer)) (*remote, serviceState, error) 
 			r.close()
 			return nil, s, err
 		}
-		if !s.Replaced || again || s.Status.State != "disconnected" || r.ask(request{Cmd: "quit"}, nil) != nil {
+		if !s.Replaced || again || s.Status.State != "disconnected" || r.quit() != nil {
 			return r, s, nil
 		}
-		<-r.ended
 		time.Sleep(200 * time.Millisecond)
 	}
 }
@@ -246,7 +266,7 @@ func runUp() error {
 			r.ask(request{Cmd: "disconnect"}, nil)
 			return errors.New("cancelled")
 		case <-r.ended:
-			return errors.New("the background service has stopped")
+			return errStopped
 		case s := <-news:
 			switch {
 			case s.State == "connected":
@@ -294,7 +314,7 @@ func runDown() error {
 			select {
 			case s.Status = <-news:
 			case <-r.ended:
-				return errors.New("the background service has stopped")
+				return errStopped
 			case <-limit:
 				return errors.New("the connection does not end")
 			}
@@ -361,7 +381,7 @@ func runUninstall() error {
 	r, err := dialService(false, func(answer) {})
 	if err == nil {
 		defer r.close()
-		if err := r.ask(request{Cmd: "quit"}, nil); err != nil {
+		if err := r.quit(); err != nil {
 			return err
 		}
 	}

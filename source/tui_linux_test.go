@@ -59,38 +59,6 @@ func (p *typist) text() string {
 	return b.String()
 }
 
-// picture saves the screen for docs/screens.py, if somebody wants pictures.
-func (p *typist) picture(name string) {
-	dir := os.Getenv("SSTP_PICTURES")
-	if dir == "" {
-		return
-	}
-	type cell struct {
-		Text                     string
-		Color                    int32
-		Bold, Underline, Reverse bool
-	}
-	var out [][]cell
-	p.w.app.QueueUpdate(func() {
-		cells, width, _ := p.screen.GetContents()
-		for i, c := range cells {
-			if i%width == 0 {
-				out = append(out, nil)
-			}
-			fg, _, attr := c.Style.Decompose()
-			color := int32(-1)
-			if fg != tcell.ColorDefault {
-				color = fg.Hex()
-			}
-			out[len(out)-1] = append(out[len(out)-1], cell{string(c.Runes), color, attr&tcell.AttrBold != 0, attr&tcell.AttrUnderline != 0, attr&tcell.AttrReverse != 0})
-		}
-	})
-	b, _ := json.Marshal(out)
-	if err := os.WriteFile(filepath.Join(dir, name+".json"), b, 0o644); err != nil {
-		p.t.Error(err)
-	}
-}
-
 func (p *typist) sees(want ...string) string {
 	p.t.Helper()
 	for i := 0; ; i++ {
@@ -218,7 +186,6 @@ func TestWindow(t *testing.T) {
 	if s := p.sees("/me.p12"); strings.Contains(s, "notes.doc") {
 		t.Error(s)
 	}
-	p.picture("file")
 	p.press(tcell.KeyDown, tcell.KeyEnter) // out of the list
 	p.press(tcell.KeyEnter)
 	p.sees("Password of the certificate file me.p12")
@@ -237,12 +204,10 @@ func TestWindow(t *testing.T) {
 	p.sees("Internal root CA    Corp Root CA")
 	p.fill("Server names", strings.Join(l.cfg.ServerNames, "\n")+"\nother.test")
 	p.sees("other.test")
-	p.picture("login")
 
 	p.press(tcell.KeyF3)
 	p.fill("Through the VPN", "10.1.0.0/16\n10.2.0.0/16\n10.3.0.0/16")
 	p.sees("10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16")
-	p.picture("network")
 	p.fill("Not through the VPN", "10.2.7.0/24, 10.2.8.0/24")
 	p.fill("Internal domains", "corp.test")
 	p.fill("Other DNS servers", "lab.test = 10.0.0.53, 10.0.0.54\nbad")
@@ -256,7 +221,6 @@ func TestWindow(t *testing.T) {
 		p.write("secret\n")
 	}
 	p.sees("● Connected", "198.18.0.77", "Disconnect to change the settings", "the VPN stays")
-	p.picture("connected")
 	before := p.text()
 	p.press(tcell.KeyTab, tcell.KeyTab)
 	p.write("x")
@@ -275,6 +239,15 @@ func TestWindow(t *testing.T) {
 
 	p = openSettings(t, 80, 24) // still connected, in a small terminal
 	p.sees("● Connected", "198.18.0.77")
+	p.press(tcell.KeyF3)
+	if s := p.sees("Routes"); strings.Contains(s, "Proxy while connected") {
+		t.Error("this terminal is not small enough for the test:\n", s)
+	}
+	p.press(tcell.KeyDown)
+	p.sees("Proxy while connected", "Back to the top")
+	p.press(tcell.KeyEnter)
+	p.sees("Routes")
+	p.press(tcell.KeyF2)
 	p.press(tcell.KeyCtrlK)
 	p.sees("○ Disconnected", l.cfg.Server)
 	p.goTo("Remove") // the certificate
@@ -341,7 +314,6 @@ func TestWindowPassword(t *testing.T) {
 	p.sees("[x] Send all traffic", "Not through the VPN")
 	p.press(tcell.KeyCtrlT)
 	p.sees("Start at login", "Installed. Connecting needs no", "Development build")
-	p.picture("general")
 	p.press(tcell.KeyCtrlO)
 	p.sees("ProfileXML")
 	p.press(tcell.KeyCtrlU)

@@ -354,7 +354,7 @@ func TestProxySettings(t *testing.T) {
 	}
 }
 
-func TestLinuxUpdate(t *testing.T) {
+func TestUpdateLinux(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +488,7 @@ func TestServiceNotification(t *testing.T) {
 	expect("close 7")
 }
 
-func TestLinuxInstallScript(t *testing.T) {
+func TestInstallScriptLinux(t *testing.T) {
 	for _, tool := range []string{"curl", "openssl", "tar"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip("needs ", tool)

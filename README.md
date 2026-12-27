@@ -5,16 +5,17 @@
 <h1 align="center">SSTP Connect</h1>
 
 <p align="center">
-  A native SSTP VPN client for macOS that works with Microsoft RRAS and NPS.<br>
+  A native SSTP VPN client for macOS and Linux that works with Microsoft RRAS and NPS.<br>
   Load your Intune profile, choose your certificate, connect.<br>
-  On Linux, it works from the <a href="#linux">command line</a>.
+  On Linux, the settings are <a href="#linux">in the terminal</a>.
 </p>
 
 <p align="center">
   <a href="https://github.com/eliasthecactus/sstp-connect/releases/latest"><img src="https://img.shields.io/github/v/release/eliasthecactus/sstp-connect?label=release" alt="Latest release"></a>
   <a href="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml"><img src="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13 or later">
-  <img src="https://img.shields.io/badge/Apple%20silicon%20and%20Intel-lightgrey" alt="Apple silicon and Intel">
+  <img src="https://img.shields.io/badge/Linux-systemd-blue" alt="Linux with systemd">
+  <img src="https://img.shields.io/badge/arm64%20and%20x86--64-lightgrey" alt="arm64 and x86-64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
@@ -86,6 +87,8 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 - The purpose *Client Authentication*, and your user name (UPN) in the certificate
 
 ## Install
+
+This is for the Mac. For Linux, see [Linux](#linux).
 
 ### With the script
 
@@ -388,7 +391,7 @@ The app talks to your VPN server and to GitHub, nobody else. GitHub sees your IP
 
 ## Command line
 
-The VPN part also works without the window, for example over SSH. It uses the settings of the app, but needs
+Linux has [more commands](#commands). On the Mac, the VPN part also works without the window, for example over SSH. It uses the settings of the app, but needs
 the certificate as a file, because root cannot use your Keychain.
 
 ```bash
@@ -431,57 +434,112 @@ the command, because that ends up in the history of your shell.
 | --- | --- |
 | `sstpconnect import <profile> [root CA]` | Print the settings from an Intune profile |
 | `sstpconnect connect <settings> [certificate]` | Connect, needs `sudo` |
-| `sstpconnect uninstall` | Remove the helper, needs `sudo`, only macOS |
-| `sstpconnect update` | Install the latest release. On Linux, it only says if there is one |
+| `sstpconnect uninstall` | Remove the helper, needs `sudo` |
+| `sstpconnect update` | Install the latest release |
 | `sstpconnect version` | Show the version |
 
 ## Linux
 
-On Linux, there is only the command line, without a window, a menu or a helper. The VPN part is the same as on the
-Mac: login types, routes, a DNS server per domain, reconnecting and cleaning up.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/linux-login-dark.png">
+    <img src="docs/linux-login-light.png" width="420" alt="The login settings in the terminal">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/linux-network-dark.png">
+    <img src="docs/linux-network-light.png" width="420" alt="Routes and DNS in the terminal while the VPN is connected">
+  </picture>
+</p>
 
-You need `ip` (package `iproute2`), and `systemd-resolved` for the internal names. Both are there on current Ubuntu
-and Fedora.
+On Linux, SSTP Connect has the same functions as on the Mac, but its window is in the terminal. It also works over SSH.
 
-1. Download `sstpconnect-<version>-linux-amd64.tar.gz`, or `arm64`, from the
-   [latest release](https://github.com/eliasthecactus/sstp-connect/releases/latest). Or build it with `make linux`,
-   which needs Go 1.26 or later, and find it in `dist`.
-2. Install the program:
+You need systemd, `ip` (package `iproute2`), and `systemd-resolved` for the internal names. All of them are there on
+current Ubuntu and Fedora.
 
-   ```bash
-   tar -xzf sstpconnect-*-linux-*.tar.gz
-   sudo install sstpconnect-*/sstpconnect /usr/local/bin/
-   ```
+### Install it
 
-3. Turn your Intune profile into settings, once. The root CA of your company is only needed if your computer does not
-   trust it yet:
+```bash
+curl -fsSL https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/install.sh | sh
+```
 
-   ```bash
-   sstpconnect import profile.xml root-ca.pem > config.json
-   ```
+The script checks the signature of the release and installs to `~/.local/bin`, without administrator rights. Run it
+again to update. It also adds **SSTP Connect** to the menu of your desktop. Or build it yourself with `make linux`,
+which needs Go 1.26 or later, and find it in `dist`.
 
-   Without a profile, [write the file by hand](#command-line). For password logins, enter your `username` in it.
-4. Connect. The program asks for the password of the certificate file, <kbd>Ctrl</kbd> <kbd>C</kbd> disconnects:
+### Connect the first time
 
-   ```bash
-   sudo sstpconnect connect config.json certificate.p12
-   ```
+1. Run `sstpconnect`, or open **SSTP Connect** from the menu.
+2. Press <kbd>Ctrl</kbd> <kbd>O</kbd> and choose your Intune profile. You can also drop a file on the terminal.
+3. Go to **Import .p12…** with <kbd>Tab</kbd> or the mouse and choose your certificate.
+4. If your computer does not trust the root CA of your company yet, choose it under **Internal root CA**.
+5. Press <kbd>Ctrl</kbd> <kbd>K</kbd> to connect. The first time, `sudo` asks for your password to install the helper.
 
-What is different from the Mac:
+The VPN stays connected when you close the window or the terminal.
 
+| Key | Action |
+| --- | --- |
+| <kbd>Ctrl</kbd> <kbd>K</kbd> | Connect or disconnect |
+| <kbd>Ctrl</kbd> <kbd>O</kbd> | Load an Intune profile |
+| <kbd>Ctrl</kbd> <kbd>T</kbd>, or <kbd>F2</kbd> to <kbd>F5</kbd> | Change the tab |
+| <kbd>Tab</kbd>, <kbd>↑</kbd> and <kbd>↓</kbd> | Change the field |
+| <kbd>Enter</kbd> | Press a button, or start a new line in a list |
+| <kbd>Ctrl</kbd> <kbd>Q</kbd> | Close the window |
+
+### Commands
+
+| Command | Action |
+| --- | --- |
+| `sstpconnect` | Open the settings |
+| `sstpconnect up` | Connect with the saved settings |
+| `sstpconnect down` | Disconnect |
+| `sstpconnect status` | Show the state. For scripts: the exit code is 0 only while connected |
+| `sstpconnect log` | Show the last messages |
+| `sstpconnect certificate <file.p12>` | Import a certificate and use it |
+| `sstpconnect uninstall` | Remove the helper and the service |
+
+### What is different from the Mac
+
+- **There is no icon in the menu bar.** You get a notification if the connection ends for good while the window is
+  closed.
+- **Programs that run as your user can read the private key** while your keyring is unlocked, because the keyrings
+  of Linux have no keys that cannot be exported. The key is in GNOME Keyring, KWallet or another keyring with the
+  Secret Service.
+- **Without a keyring**, for example on a server, the key stays in a `.p12` file that is encrypted with your
+  password. You type the password for each connection, so it cannot connect by itself.
+- **The proxy** is set only on GNOME and desktops that use its settings (Cinnamon, Budgie, Unity, Pantheon).
+  Elsewhere, the window shows it as a warning.
 - **Internal names need `systemd-resolved`.** Without it, the connection works, but only with IP addresses. If the
-  program says that `/etc/resolv.conf` does not point to it, this changes it:
+  window says that `/etc/resolv.conf` does not point to it, this changes it:
 
   ```bash
   sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
   ```
 
-- The proxy from the profile is only shown, because Linux has no common setting for it.
-- To reach the VPN server through a proxy, set `https_proxy` and keep it with
-  `sudo --preserve-env=https_proxy sstpconnect ...`.
-- A lost connection is noticed after up to 50 seconds, also after sleep.
-- After a crash, Linux removes the interface, its routes and the DNS settings. Routes for networks outside the VPN
-  stay until the next connection.
+### What it changes on your computer
+
+| Where | What | When |
+| --- | --- | --- |
+| `sstp0` interface, routes, settings of `systemd-resolved` | The connection | While connected |
+| `/usr/local/libexec/sstpconnect-helper` | The helper, only root can change it | Until `sstpconnect uninstall` |
+| `/etc/systemd/system/sstpconnect-<user>*` | Lets systemd start the helper for this user | Until `sstpconnect uninstall` |
+| `~/.config/systemd/user/sstpconnect.service` | The service that holds the connection | Until `sstpconnect uninstall` |
+| `~/.config/sstpconnect` | Settings and certificates | Stays |
+| Your keyring | Private key, password if you want | Stays |
+| `~/.local/bin/sstpconnect`, `~/.local/share` | The program, its menu entry, icon and licenses | Stays |
+
+### Without the service
+
+One command is enough where there is no systemd for your user, for example in a container. It needs root, stays in the
+terminal, and <kbd>Ctrl</kbd> <kbd>C</kbd> disconnects:
+
+```bash
+sstpconnect import profile.xml root-ca.pem > config.json
+sudo ~/.local/bin/sstpconnect connect config.json certificate.p12
+```
+
+After a crash of this command, routes for networks outside the VPN stay until the next connection. To reach the VPN
+server through a proxy, set `https_proxy` and keep it with `sudo --preserve-env=https_proxy`.
 
 ## How it works
 
@@ -508,6 +566,9 @@ flowchart TB
 When the app ends, its pipe to the agent closes. The agent then closes the socket, and the helper
 disconnects and cleans up. That is why nothing stays behind, even after a crash of the app. If the helper itself
 crashes, macOS removes the interface, its routes and the DNS settings.
+
+On Linux, a service of your user does the work of the app and the agent. It holds the connection and signs with the key
+from your keyring, and the window and the commands talk to it. The helper is the same, started by systemd.
 
 This is a login with a certificate inside PEAP:
 
@@ -546,7 +607,7 @@ sequenceDiagram
 ```bash
 make            # list of all commands
 make app        # build dist/SSTP Connect.app
-make linux      # build the command line program for Linux
+make linux      # build the program for Linux
 make test       # automated tests, about half a minute
 make test-slow  # also the detection of a dead server, about 2 minutes
 make test-root  # real interface, routes and DNS of this computer, asks for your password
@@ -573,7 +634,8 @@ and a root CA to `build/test-server`. Load them in the app and connect.
   different packet sizes, refused logins, forged and untrusted servers, reconnecting.
 - Logins with a key that stays in the Keychain, and the Keychain code itself with a temporary keychain.
 - Real network interface, routes, DNS and proxy on macOS, and the installation of the helper.
-- Real network interface, routes and DNS on Linux with `systemd-resolved`.
+- Real network interface, routes and DNS on Linux with `systemd-resolved`, and the installation of the helper.
+- The window for the terminal, with keys on a simulated screen. The service with and without a keyring.
 - Routes of other networks and VPNs, which must survive a connection.
 - Updates and the install script with changed, unsigned and relabelled releases.
 
@@ -604,18 +666,22 @@ with a real RRAS and NPS server. Does something not work with yours? Please
 | --- | --- |
 | `main.go` | Start as agent, as root helper or from the command line |
 | `agent.go` | Requests of the app, settings file, connection to the helper |
-| `helper_darwin.go` | Installs and starts the part that runs as root |
+| `helper.go`, `helper_darwin.go`, `helper_linux.go` | Installs and starts the part that runs as root |
 | `signer.go` | Signatures with a key that stays in the Keychain |
 | `config.go` | Settings, checks, import of the XML |
 | `creds.go` | `.p12` file, checks of the NPS certificate |
 | `sstp.go` | SSTP over TLS, crypto binding |
 | `session.go` | PPP (LCP and IPCP), keep-alive, reconnect |
 | `eap.go`, `mschap.go` | EAP-TLS, PEAP version 0, MS-CHAPv2 |
-| `update.go`, `update_key.pub` | Updates from GitHub releases, public key |
+| `update.go`, `update_darwin.go`, `update_linux.go`, `update_key.pub` | Updates from GitHub releases, public key |
 | `os.go` | Routes and lock, the same on both systems |
 | `os_darwin.go` | Interface, routes and DNS on macOS |
 | `os_linux.go` | Interface, routes and DNS on Linux |
 | `dns.go` | Different DNS servers per domain on Linux |
+| `service_linux.go`, `client_linux.go` | The background service on Linux, and the commands that use it |
+| `tui_linux.go` | The window in the terminal |
+| `keyring_linux.go` | Certificates, signatures and password on Linux |
+| `desktop_linux.go` | Network changes, sleep, notifications, start at login and proxy on Linux |
 | `server_test.go` | The practice server |
 
 </details>

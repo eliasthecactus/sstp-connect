@@ -11,7 +11,7 @@ GO      := cd source && go
 SWIFTC  := xcrun swiftc -swift-version 5 -O -suppress-warnings
 FUZZTIME := 60s
 
-.PHONY: help app zip linux sign update-key version notes install test test-go test-keychain test-slow test-root test-server fuzz clean
+.PHONY: help app zip linux sign update-key version notes install test test-go test-keychain test-slow test-root test-keyring test-server fuzz clean
 
 help: ## Show this list
 	@awk -F ':.*## ' '/^[a-z-]+:.*## /{printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -97,6 +97,11 @@ test-root: ## Test the real interface, routes and DNS of this computer (asks for
 	mkdir -p build
 	$(GO) test -c -o ../build/root.test .
 	sudo build/root.test -test.run '^Test(Mac|Linux)' -test.v
+
+test-keyring: ## Test the service on Linux with a real keyring (needs dbus and gnome-keyring)
+	mkdir -p build
+	$(GO) test -c -o ../build/keyring.test .
+	HOME=$$(mktemp -d) DISPLAY=:0 SSTP_KEYRING=1 dbus-run-session -- sh -c 'printf secret | gnome-keyring-daemon --unlock --components=secrets >/dev/null && build/keyring.test -test.v -test.run "^Test(Service|Window)"'
 
 test-server: ## Run a local test server to try the app without a real VPN
 	SSTP_SERVE="$(CURDIR)/build/test-server" sh -c 'cd source && go test -run "^TestServe$$" -count=1 -timeout 0 -v .'

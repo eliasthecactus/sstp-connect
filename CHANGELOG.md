@@ -4,8 +4,14 @@
 
 ### Added
 
-- Linux: connect from the command line, with routes, DNS servers per domain, short names and reconnecting. Internal
-  names need `systemd-resolved`.
+- **Linux**, with the same functions as on the Mac. The settings are in the terminal: run `sstpconnect`. There are also
+  the commands `up`, `down`, `status` and `log`.
+  - Connecting needs no `sudo`, except once for the helper, and the VPN stays connected when the terminal closes.
+  - The private key and the password are in the keyring of the desktop.
+  - It can start at login and connect by itself, notices sleep and changes of the network, and shows a notification
+    if the VPN ends for good.
+  - Internal names need `systemd-resolved`, also with different DNS servers per domain.
+  - The install script and the signed updates work on Linux too.
 - `sstpconnect import` turns an Intune profile into settings for the command line.
 - The command line asks for the password if it is not in a variable, so it does not end up in the history.
 

@@ -213,6 +213,10 @@ func (w *window) build() {
 	case "General":
 		w.general()
 	}
+	if w.busy() && tabNames[w.tab] != "General" { // to reach the end in a small terminal, all else is disabled
+		w.info("", "")
+		w.push("Back to the top", false, func() { w.form.SetFocus(0); w.app.SetFocus(w.form) })
+	}
 	if at >= 0 && at < w.form.GetFormItemCount() {
 		w.form.SetFocus(at)
 	}

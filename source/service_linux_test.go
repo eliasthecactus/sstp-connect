@@ -23,6 +23,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 // desk is the background service with a helper that needs no administrator rights.
@@ -84,15 +86,15 @@ func withoutNet(t *testing.T) {
 	t.Cleanup(func() { newTun, setupNet = oldTun, oldNet })
 }
 
-type window struct {
+type talker struct {
 	*remote
 	t      *testing.T
 	states chan Status
 }
 
-func (d *desk) window() *window {
+func (d *desk) talker() *talker {
 	d.t.Helper()
-	w := &window{t: d.t, states: make(chan Status, 1000)}
+	w := &talker{t: d.t, states: make(chan Status, 1000)}
 	r, err := dialService(false, func(a answer) {
 		if a.Status != nil {
 			w.states <- *a.Status
@@ -103,10 +105,13 @@ func (d *desk) window() *window {
 	}
 	w.remote = r
 	d.t.Cleanup(r.close)
+	if err := r.ask(request{Cmd: "load"}, nil); err != nil { // before that, there are no messages
+		d.t.Fatal(err)
+	}
 	return w
 }
 
-func (w *window) load() (s serviceState) {
+func (w *talker) load() (s serviceState) {
 	w.t.Helper()
 	if err := w.ask(request{Cmd: "load", Window: true}, &s); err != nil {
 		w.t.Fatal(err)
@@ -114,7 +119,7 @@ func (w *window) load() (s serviceState) {
 	return s
 }
 
-func (w *window) wait(state string) Status {
+func (w *talker) wait(state string) Status {
 	w.t.Helper()
 	for {
 		select {
@@ -156,7 +161,7 @@ func TestServiceCertificate(t *testing.T) {
 	l := newLab(t, MethodPEAPTLS, nil)
 	withoutNet(t)
 	d := newDesk(t)
-	w, other := d.window(), d.window()
+	w, other := d.talker(), d.talker()
 	p12, cfg := l.cfg.P12, l.cfg
 	cfg.P12, cfg.P12Password = nil, ""
 
@@ -232,7 +237,7 @@ func TestServicePassword(t *testing.T) {
 	l := newLab(t, MethodPEAPMSCHAP, nil)
 	withoutNet(t)
 	d := newDesk(t)
-	w := d.window()
+	w := d.talker()
 	w.load()
 	cfg := l.cfg
 	cfg.Password, cfg.SavePassword = "", true
@@ -274,7 +279,7 @@ func TestServiceAuto(t *testing.T) {
 	l := newLab(t, MethodPEAPMSCHAP, nil)
 	withoutNet(t)
 	d := newDesk(t)
-	w := d.window()
+	w := d.talker()
 	cfg := view(l.cfg)
 	cfg.AutoConnect = true
 	b, _ := json.Marshal(cfg)
@@ -411,4 +416,73 @@ func TestLinuxUpdate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// inbox is the part of the desktop that shows notifications.
+type inbox struct{ got chan string }
+
+func (i inbox) Notify(app string, replaces uint32, icon, title, text string, actions []string, hints map[string]dbus.Variant, timeout int32) (uint32, *dbus.Error) {
+	i.got <- title + ": " + text
+	return 7, nil
+}
+
+func (i inbox) CloseNotification(id uint32) *dbus.Error {
+	i.got <- fmt.Sprint("close ", id)
+	return nil
+}
+
+func TestServiceNotification(t *testing.T) {
+	if os.Getenv("SSTP_KEYRING") == "" {
+		t.Skip("needs a desktop")
+	}
+	bus, err := sessionBus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bus.Close()
+	i := inbox{make(chan string, 10)}
+	bus.Export(i, "/org/freedesktop/Notifications", "org.freedesktop.Notifications")
+	if _, err := bus.RequestName("org.freedesktop.Notifications", 0); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case s := <-i.got:
+			if want == "" || !strings.HasPrefix(s, want) {
+				t.Errorf("%q, want %q", s, want)
+			}
+		case <-time.After(3 * time.Second):
+			if want != "" {
+				t.Errorf("no notification %q", want)
+			}
+		}
+	}
+	l := newLab(t, MethodPEAPMSCHAP, nil)
+	withoutNet(t)
+	d := newDesk(t)
+	w := d.talker()
+	cfg := l.cfg
+	cfg.Password = "wrong"
+	fail := func() {
+		t.Helper()
+		if err := w.ask(connectRequest(cfg, ""), nil); err != nil {
+			t.Fatal(err)
+		}
+		for s := range w.states {
+			if s.State == "disconnected" && s.Error != "" {
+				return
+			}
+		}
+	}
+	fail() // this window never said that it shows messages
+	expect("The VPN could not connect: ")
+	w.load()
+	fail()
+	expect("")
+	cfg.Password = testPass
+	if err := w.ask(connectRequest(cfg, ""), nil); err != nil {
+		t.Fatal(err)
+	}
+	expect("close 7")
 }

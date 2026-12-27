@@ -18,7 +18,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"hash"
@@ -700,6 +699,15 @@ func checksum(b []byte) uint16 {
 
 const testDomain = "sstp-connect.test"
 
+// profile is an Intune profile that fits this server.
+func (l *lab) profile() string {
+	h := strings.ToUpper(thumb(l.ca.cert))
+	return strings.NewReplacer("INNER", "13", "vpn1.corp.test;VPN One", l.cfg.Server+";Test", "nps2.corp.test", "nps9.corp.test",
+		"00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 11 22 33", h, "<Address>10.0.0.0</Address><PrefixSize>8<", "<Address>198.18.0.0</Address><PrefixSize>16<",
+		"10.9.9.9", "198.18.255.1", "10.0.0.53,10.0.0.54", "198.18.0.53", "<DomainName>.corp.test", "<DomainName>."+testDomain,
+		"<DnsSuffix>corp.test", "<DnsSuffix>"+testDomain).Replace(profile)
+}
+
 // TestServe runs the test server for trying out the finished app. Run it with: make test-server
 func TestServe(t *testing.T) {
 	dir := os.Getenv("SSTP_SERVE")
@@ -707,16 +715,8 @@ func TestServe(t *testing.T) {
 		t.Skip("only for: make test-server")
 	}
 	l := newLab(t, MethodPEAPTLS, nil)
-	h := strings.ToUpper(thumb(l.ca.cert))
-	if _, err := hex.DecodeString(h); err != nil {
-		t.Fatal(err)
-	}
-	x := strings.NewReplacer("INNER", "13", "vpn1.corp.test;VPN One", l.cfg.Server+";Test", "nps2.corp.test", "nps9.corp.test",
-		"00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 11 22 33", h, "<Address>10.0.0.0</Address><PrefixSize>8<", "<Address>198.18.0.0</Address><PrefixSize>16<",
-		"10.9.9.9", "198.18.255.1", "10.0.0.53,10.0.0.54", "198.18.0.53", "<DomainName>.corp.test", "<DomainName>."+testDomain,
-		"<DnsSuffix>corp.test", "<DnsSuffix>"+testDomain).Replace(profile)
 	os.MkdirAll(dir, 0o700)
-	for name, b := range map[string][]byte{"test-profile.xml": []byte(x), "test-user.p12": l.cfg.P12, "test-root.pem": l.ca.pem()} {
+	for name, b := range map[string][]byte{"test-profile.xml": []byte(l.profile()), "test-user.p12": l.cfg.P12, "test-root.pem": l.ca.pem()} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 			t.Fatal(err)
 		}

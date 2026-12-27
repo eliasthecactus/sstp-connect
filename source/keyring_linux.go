@@ -252,6 +252,11 @@ func openKeyring() (*keyring, error) {
 		return nil, errNoKeyring
 	}
 	k := &keyring{bus: bus}
+	// Without a desktop, a question would start a keyring that nobody can unlock.
+	if runs := false; !hasDisplay() && (bus.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, secretName).Store(&runs) != nil || !runs) {
+		bus.Close()
+		return nil, errNoKeyring
+	}
 	var none dbus.Variant
 	if err := k.call(secretPath, "Service.OpenSession", "plain", dbus.MakeVariant("")).Store(&none, &k.session); err != nil {
 		bus.Close()

@@ -123,8 +123,7 @@ func (r *remote) ask(q request, result any) error {
 	r.next++
 	q.ID = r.next
 	r.open[q.ID] = ch
-	b, _ := json.Marshal(q)
-	_, err := r.c.Write(append(b, '\n'))
+	_, err := r.c.Write(jsonLine(q))
 	r.mu.Unlock()
 	if err != nil {
 		return errors.New("the background service has stopped")
@@ -178,14 +177,19 @@ func connectRequest(c Config, password string) request {
 }
 
 func installHelper() error {
+	fmt.Println("SSTP Connect needs administrator rights once, to install the helper that creates the VPN interface.")
 	return asRoot("install", strconv.Itoa(os.Getuid()))
 }
 
-func describe(s Status) string {
-	name := map[string]string{"connected": "Connected", "connecting": "Connecting", "retrying": "Reconnecting"}[s.State]
-	if name == "" {
-		name = "Disconnected"
+func title(s Status) string {
+	if t := map[string]string{"connected": "Connected", "connecting": "Connecting", "retrying": "Reconnecting"}[s.State]; t != "" {
+		return t
 	}
+	return "Disconnected"
+}
+
+func describe(s Status) string {
+	name := title(s)
 	if s.IP != "" {
 		name += "  " + s.IP
 	}
@@ -213,25 +217,27 @@ func runUp() error {
 	if s.Config.Server == "" {
 		return errors.New("nothing is set up yet. Run sstpconnect without anything to open the settings")
 	}
-	if !s.Helper {
-		fmt.Println("SSTP Connect needs administrator rights once, to install the helper that creates the VPN interface.")
-		if err := installHelper(); err != nil {
-			return err
-		}
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	if s.Status.State == "disconnected" {
-		err := r.ask(connectRequest(s.Config, ""), nil)
-		for errors.As(err, &needPassword{}) {
-			password := askPassword(err.Error() + ": ")
-			if password == "" {
-				return errors.New("a password is needed")
+		for password := ""; ; {
+			err := r.ask(connectRequest(s.Config, password), nil)
+			if errors.As(err, &needPassword{}) {
+				if password = askPassword(err.Error() + ": "); password == "" {
+					return errors.New("a password is needed")
+				}
+				continue
 			}
-			err = r.ask(connectRequest(s.Config, password), nil)
-		}
-		if err != nil {
-			return err
+			if err != nil && err.Error() == errNoHelper.Error() && !helperInstalled() {
+				err = installHelper()
+				if err == nil {
+					continue
+				}
+			}
+			if err != nil {
+				return err
+			}
+			break
 		}
 	}
 	for shown := ""; ; {

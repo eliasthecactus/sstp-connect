@@ -59,8 +59,8 @@ type service struct {
 	connecting sync.Mutex // one request to connect at a time
 
 	cmu     sync.Mutex
-	clients map[*visitor]bool
-	idle    time.Time // since when nobody was connected to anything
+	clients map[*visitor]bool // true: gets all messages, after it has loaded the state
+	idle    time.Time         // since when nobody was connected to anything
 	lines   []string
 	key     crypto.Signer // for the current connection
 	set     string        // the proxy that the desktop uses while connected
@@ -115,16 +115,23 @@ func (s *service) spread(e event) {
 		default:
 		}
 	}
-	b, _ := json.Marshal(e)
-	for c := range s.clients {
-		c.push(b)
+	b := jsonLine(e)
+	for c, ready := range s.clients {
+		if ready {
+			c.push(b)
+		}
 	}
 }
 
+func jsonLine(v any) []byte {
+	b, _ := json.Marshal(v)
+	return append(b, '\n')
+}
+
 // push never waits. A client that does not read is thrown out.
-func (c *visitor) push(b []byte) {
+func (c *visitor) push(line []byte) {
 	select {
-	case c.out <- append(b, '\n'):
+	case c.out <- line:
 	default:
 		c.c.Close()
 	}
@@ -187,6 +194,22 @@ func (s *service) isBusy() bool {
 	return s.busy
 }
 
+// welcome sends everything that a window shows. The status, the log and the start of the messages belong
+// together, so that nothing gets lost and nothing old comes later.
+func (s *service) welcome(c *visitor, r request) {
+	v := s.state()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	v.Status, v.Log = s.st, append([]string{}, s.lines...)
+	c.window = r.Window
+	c.push(jsonLine(event{ID: r.ID, Result: v}))
+	if _, ok := s.clients[c]; ok { // it can have left meanwhile
+		s.clients[c] = true
+	}
+}
+
 func (s *service) state() serviceState {
 	ring, err := openKeyring()
 	if err == nil {
@@ -196,15 +219,12 @@ func (s *service) state() serviceState {
 	if !s.busy { // somebody may have edited the file
 		s.load()
 	}
-	v := serviceState{Config: view(s.cfg), Version: version, Updates: updatesReady() == nil, Status: s.st}
+	v := serviceState{Config: view(s.cfg), Version: version, Updates: updatesReady() == nil}
 	if s.latest != nil && newer(s.latest.Version, version) {
 		v.Latest, v.Page = s.latest.Version, s.latest.Page
 	}
 	s.mu.Unlock()
 	v.Helper, v.Keyring, v.Autostart, v.Replaced, v.Identities = helperInstalled(), err == nil, startsAtLogin(), replaced(), s.keys.list()
-	s.cmu.Lock()
-	defer s.cmu.Unlock()
-	v.Log = append([]string{}, s.lines...)
 	return v
 }
 
@@ -303,13 +323,8 @@ func (s *service) importCertificate(data []byte, password string) (*importedCert
 	return i, nil
 }
 
-func (s *service) answer(c *visitor, r request) (any, error) {
+func (s *service) answer(r request) (any, error) {
 	switch r.Cmd {
-	case "load":
-		s.cmu.Lock()
-		c.window = r.Window
-		s.cmu.Unlock()
-		return s.state(), nil
 	case "connect":
 		return s.startVPN(r)
 	case "importCertificate":
@@ -340,7 +355,7 @@ func (s *service) talkTo(conn net.Conn) {
 	}
 	c := &visitor{c: conn, out: make(chan []byte, 2000)}
 	s.cmu.Lock()
-	s.clients[c] = true
+	s.clients[c] = false
 	s.cmu.Unlock()
 	done := make(chan struct{})
 	go func() {
@@ -364,14 +379,17 @@ func (s *service) talkTo(conn net.Conn) {
 			break
 		}
 		go func() {
-			v, err := s.answer(c, r)
+			if r.Cmd == "load" {
+				s.welcome(c, r)
+				return
+			}
+			v, err := s.answer(r)
 			e := event{ID: r.ID, Result: v}
 			if err != nil {
 				e.Result, e.Error = nil, err.Error()
 				e.Ask = errors.As(err, &needPassword{})
 			}
-			b, _ := json.Marshal(e)
-			c.push(b)
+			c.push(jsonLine(e))
 		}()
 	}
 	conn.Close()

@@ -351,3 +351,54 @@ func TestLinuxHelper(t *testing.T) {
 		t.Error("the socket is still there")
 	}
 }
+
+// TestLinuxNetwork changes the way to the internet. The end of a sleep is a message of systemd-logind.
+func TestLinuxNetwork(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs administrator rights, use: make test-root")
+	}
+	const dev = "sstptest0" // starts like the interface of the VPN, and so does not count
+	defer out("ip", "link", "del", "wantest0")
+	defer out("ip", "link", "del", dev)
+	news := make(chan bool, 100)
+	expect := func(what string, want int) {
+		t.Helper()
+		n := 0
+		for {
+			select {
+			case <-news:
+				n++
+				continue
+			case <-time.After(700 * time.Millisecond):
+			}
+			break
+		}
+		if n != want {
+			t.Errorf("%s: %d messages, want %d", what, n, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go watchNetwork(ctx, func(online bool) { news <- online })
+	expect("start", 1)
+	for _, d := range []string{"wantest0", dev} {
+		if s := out("ip", "link", "add", d, "type", "dummy"); s != "" {
+			t.Fatal(s)
+		}
+		out("ip", "addr", "add", "198.18.7.1/24", "dev", d)
+		out("ip", "link", "set", d, "up")
+	}
+	expect("new interfaces", 0)
+	out("ip", "route", "add", "default", "dev", dev, "metric", "9000")
+	expect("route of a VPN", 0)
+	out("ip", "route", "add", "default", "via", "198.18.7.9", "dev", "wantest0", "metric", "9001", "onlink")
+	expect("new way", 1)
+	out("ip", "link", "del", "wantest0")
+	expect("way is gone", 1)
+	for _, before := range []string{"true", "false"} { // before and after the sleep
+		if s := out("busctl", "emit", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "b", before); s != "" {
+			t.Fatal(s)
+		}
+	}
+	expect("sleep", 1)
+}

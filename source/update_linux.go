@@ -22,20 +22,12 @@ func assetName(version string) string {
 }
 
 // installedPath returns the running program.
-func installedPath() (string, error) {
-	exe, err := os.Executable()
-	if err == nil && strings.HasSuffix(exe, deleted) {
-		err = errors.New("the program was just replaced, open it again")
-	}
-	return exe, err
-}
+func installedPath() (string, error) { return os.Executable() }
 
-// deleted is what Linux adds to the path of a running program after its file was replaced.
-const deleted = " (deleted)"
-
+// replaced reports whether there is another program now where this one was started.
 func replaced() bool {
 	exe, _ := os.Readlink("/proc/self/exe")
-	return strings.HasSuffix(exe, deleted)
+	return strings.HasSuffix(exe, " (deleted)")
 }
 
 // installUpdate downloads and checks a release and puts it in place of the program.

@@ -1,16 +1,17 @@
-VERSION := 0.5.1
+VERSION := 0.6.0
 # The GitHub repository that the app asks for updates.
 REPO    ?= eliasthecactus/sstp-connect
 # The private key that signs releases. Keep it out of the repository.
 KEY     ?= $(HOME)/.sstp-connect-update-key.pem
 APP     := dist/SSTP Connect.app
 ZIP     := dist/SSTP-Connect-$(VERSION).zip
+LINUX   := sstpconnect-$(VERSION)-linux
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.repo=$(REPO)
 GO      := cd source && go
 SWIFTC  := xcrun swiftc -swift-version 5 -O -suppress-warnings
 FUZZTIME := 60s
 
-.PHONY: help app zip sign update-key version notes install test test-go test-keychain test-slow test-root test-server fuzz clean
+.PHONY: help app zip linux sign update-key version notes install test test-go test-keychain test-slow test-root test-keyring test-server fuzz clean
 
 help: ## Show this list
 	@awk -F ':.*## ' '/^[a-z-]+:.*## /{printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -42,9 +43,25 @@ app: ## Build dist/SSTP Connect.app for Apple silicon and Intel
 zip: app ## Build the app and pack it as a zip
 	ditto -c -k --keepParent "$(APP)" "$(ZIP)"
 
-sign: ## Sign the zip with the update key
-	/usr/bin/openssl dgst -sha256 -sign "$(KEY)" -out "$(ZIP).sig" "$(ZIP)"
-	/usr/bin/openssl dgst -sha256 -verify source/update_key.pub -signature "$(ZIP).sig" "$(ZIP)"
+build/linux-%: FORCE
+	mkdir -p dist "$@/$(LINUX)-$*/licenses"
+	cd source && CGO_ENABLED=0 GOOS=linux GOARCH=$* go build -trimpath -ldflags "$(LDFLAGS)" -o "../$@/$(LINUX)-$*/sstpconnect" .
+	cp packaging/sstpconnect.desktop "$@/$(LINUX)-$*/"
+	cp docs/icon.png "$@/$(LINUX)-$*/sstpconnect.png"
+	cp LICENSE "$@/$(LINUX)-$*/licenses/sstp-connect.txt"
+	cp source/vendor/golang.org/x/crypto/LICENSE "$@/$(LINUX)-$*/licenses/golang-x.txt"
+	cd source/vendor && for l in $$(find github.com software.sslmate.com -name 'LICENSE*'); do \
+		cp "$$l" "../../$@/$(LINUX)-$*/licenses/$$(dirname "$$l" | tr / -).txt" || exit 1; \
+	done
+	COPYFILE_DISABLE=1 tar --no-xattrs --numeric-owner -czf "dist/$(LINUX)-$*.tar.gz" -C "$@" "$(LINUX)-$*"
+
+linux: build/linux-amd64 build/linux-arm64 ## Build and pack the program for Linux
+
+sign: ## Sign the zip and the files for Linux with the update key
+	for f in "$(ZIP)" $(wildcard dist/$(LINUX)-*.tar.gz); do \
+		/usr/bin/openssl dgst -sha256 -sign "$(KEY)" -out "$$f.sig" "$$f" && \
+		/usr/bin/openssl dgst -sha256 -verify source/update_key.pub -signature "$$f.sig" "$$f" || exit 1; \
+	done
 
 update-key: ## Create the key that signs releases (once)
 	@test ! -e "$(KEY)" || { echo "$(KEY) exists already. A new key would lock out installed apps."; exit 1; }
@@ -76,10 +93,15 @@ test-go: ## Test the VPN part, also on Linux
 test-slow: ## Also test the detection of a dead server (2 minutes)
 	$(GO) vet . && SSTP_SLOW=1 go test -race -count=1 .
 
-test-root: ## Test the real interface, routes and DNS of this Mac (asks for your password)
+test-root: ## Test the real interface, routes and DNS of this computer (asks for your password)
 	mkdir -p build
-	$(GO) test -c -o ../build/mac.test .
-	sudo build/mac.test -test.run '^TestMac' -test.v
+	$(GO) test -c -o ../build/root.test .
+	sudo build/root.test -test.run '^Test(Mac|Linux)' -test.v
+
+test-keyring: ## Test the service on Linux with a real keyring (needs dbus and gnome-keyring)
+	mkdir -p build
+	$(GO) test -c -o ../build/keyring.test .
+	HOME=$$(mktemp -d) DISPLAY=:0 SSTP_KEYRING=1 dbus-run-session -- sh -c 'printf secret | gnome-keyring-daemon --unlock --components=secrets >/dev/null && build/keyring.test -test.v -test.run "^Test(Service|Window)"'
 
 test-server: ## Run a local test server to try the app without a real VPN
 	SSTP_SERVE="$(CURDIR)/build/test-server" sh -c 'cd source && go test -run "^TestServe$$" -count=1 -timeout 0 -v .'

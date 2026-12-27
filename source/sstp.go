@@ -43,10 +43,13 @@ type sstpConn struct {
 	hashBits byte
 }
 
-// dialTCP connects to the VPN server, through the HTTP proxy of this Mac if there is one.
-func dialTCP(ctx context.Context, host, addr string, log func(string, ...any)) (net.Conn, error) {
+// dialTCP connects to the VPN server, through the HTTP proxy of this computer if there is one.
+func dialTCP(ctx context.Context, proxy, host, addr string, log func(string, ...any)) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-	if proxy := findProxy(host); proxy != "" {
+	if proxy == "" {
+		proxy = findProxy(host)
+	}
+	if proxy != "" {
 		c, err := dialProxy(ctx, d, proxy, addr)
 		if err == nil {
 			log("Connecting through the proxy %s", proxy)
@@ -85,7 +88,21 @@ func findProxy(host string) string {
 	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
 		return ""
 	}
-	return parseProxy(proxySettings(), host)
+	return systemProxy(host)
+}
+
+// excepted reports whether a host is in a list of names with wildcards, addresses and networks.
+func excepted(host string, list []string) bool {
+	ip, _ := netip.ParseAddr(host)
+	for _, e := range list {
+		if p, err := netip.ParsePrefix(e); err == nil && p.Contains(ip) {
+			return true
+		}
+		if ok, _ := path.Match(strings.ToLower(e), strings.ToLower(host)); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // parseProxy finds the HTTPS proxy for a host in the output of "scutil --proxy".
@@ -113,14 +130,8 @@ func parseProxy(settings, host string) string {
 	if v["ExcludeSimpleHostnames"] == "1" && !strings.Contains(host, ".") {
 		return ""
 	}
-	ip, _ := netip.ParseAddr(host)
-	for _, e := range except {
-		if p, err := netip.ParsePrefix(e); err == nil && p.Contains(ip) {
-			return ""
-		}
-		if ok, _ := path.Match(strings.ToLower(e), strings.ToLower(host)); ok {
-			return ""
-		}
+	if excepted(host, except) {
+		return ""
 	}
 	port := v["HTTPSPort"]
 	if port == "" || port == "0" {
@@ -137,7 +148,7 @@ func dialSSTP(ctx context.Context, cfg *Config, cr *credentials, log func(string
 	}
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	nc, err := dialTCP(dctx, host, addr, log)
+	nc, err := dialTCP(dctx, cfg.Via, host, addr, log)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach %s: %w", addr, err)
 	}

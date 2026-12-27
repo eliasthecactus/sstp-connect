@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"html"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -51,6 +53,24 @@ func TestImport(t *testing.T) {
 	}
 	if _, err := importXML([]byte("<VPNProfile><DeviceTunnel>true</DeviceTunnel></VPNProfile>"), &c); err == nil {
 		t.Fatal("device tunnel accepted")
+	}
+}
+
+func TestImportCommand(t *testing.T) {
+	dir := t.TempDir()
+	xml, ca := filepath.Join(dir, "profile.xml"), filepath.Join(dir, "ca.pem")
+	os.WriteFile(xml, []byte(strings.Replace(profile, "INNER", "13", 1)), 0o600)
+	os.WriteFile(ca, newCA(t, "Corp Root CA").pem(), 0o600)
+	var out, hints bytes.Buffer
+	if err := runImport(xml, ca, &out, &hints); err != nil || hints.Len() > 0 {
+		t.Fatal(err, hints.String())
+	}
+	var c Config
+	if err := json.Unmarshal(out.Bytes(), &c); err != nil || c.Server != "vpn1.corp.test" || c.CAName != "Corp Root CA" || c.normalize() != nil {
+		t.Fatal(err, out.String())
+	}
+	if err := runImport(xml, xml, &out, &hints); err == nil || !strings.Contains(err.Error(), "is not a certificate") {
+		t.Error(err)
 	}
 }
 

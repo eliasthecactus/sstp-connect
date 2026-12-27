@@ -42,7 +42,7 @@ jobs:
       - run: make test
       - run: make test-root
       - name: Build
-        run: make zip REPO="$GITHUB_REPOSITORY"
+        run: make zip linux REPO="$GITHUB_REPOSITORY"
       - name: Sign
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
@@ -60,4 +60,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "SSTP Connect ${GITHUB_REF_NAME#v}" --notes-file build/notes.md \
-            dist/SSTP-Connect-*.zip dist/SSTP-Connect-*.zip.sig
+            dist/SSTP-Connect-*.zip dist/SSTP-Connect-*.zip.sig \
+            dist/sstpconnect-*-linux-*.tar.gz dist/sstpconnect-*-linux-*.tar.gz.sig

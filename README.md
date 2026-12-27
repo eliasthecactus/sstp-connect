@@ -5,15 +5,17 @@
 <h1 align="center">SSTP Connect</h1>
 
 <p align="center">
-  A native SSTP VPN client for macOS that works with Microsoft RRAS and NPS.<br>
-  Load your Intune profile, choose your certificate, connect.
+  A native SSTP VPN client for macOS and Linux that works with Microsoft RRAS and NPS.<br>
+  Load your Intune profile, choose your certificate, connect.<br>
+  On Linux, the settings are <a href="#linux">in the terminal</a>.
 </p>
 
 <p align="center">
   <a href="https://github.com/eliasthecactus/sstp-connect/releases/latest"><img src="https://img.shields.io/github/v/release/eliasthecactus/sstp-connect?label=release" alt="Latest release"></a>
   <a href="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml"><img src="https://github.com/eliasthecactus/sstp-connect/actions/workflows/test.yml/badge.svg?branch=main" alt="Tests"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13 or later">
-  <img src="https://img.shields.io/badge/Apple%20silicon%20and%20Intel-lightgrey" alt="Apple silicon and Intel">
+  <img src="https://img.shields.io/badge/Linux-systemd-blue" alt="Linux with systemd">
+  <img src="https://img.shields.io/badge/arm64%20and%20x86--64-lightgrey" alt="arm64 and x86-64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
@@ -45,6 +47,7 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 - [Security](#security)
 - [Limits](#limits)
 - [Command line](#command-line)
+- [Linux](#linux)
 - [How it works](#how-it-works)
 - [Development](#development)
 - [License](#license)
@@ -87,16 +90,21 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 
 ### With the script
 
-Paste this into the Terminal. It installs the latest release in `/Applications`. Run it again to update.
+Paste this into the terminal, on macOS or Linux. Run it again to update.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/install.sh | sh
 ```
 
-[The script](install.sh) checks the signature of the release and changes nothing if it is wrong. To
-install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
+| | Installs to | Open it with | Other folder |
+| --- | --- | --- | --- |
+| **macOS** | `/Applications` | **SSTP Connect** in the applications folder | `APP_DIR=~/Applications` in front of `sh` |
+| **Linux** | `~/.local/bin` | `sstpconnect`, or **SSTP Connect** in the menu | `BIN_DIR=~/bin` in front of `sh` |
 
-### By hand
+[The script](install.sh) checks the signature of the release and changes nothing if it is wrong. On Linux, run it
+without `sudo`. What Linux needs is under [Linux](#linux).
+
+### By hand on macOS
 
 1. Download `SSTP-Connect-<version>.zip` from the [latest release](https://github.com/eliasthecactus/sstp-connect/releases/latest) and open it.
 2. Move **SSTP Connect** to your applications folder.
@@ -107,31 +115,69 @@ install to another folder, put `APP_DIR=~/Applications` in front of `sh`.
    xattr -dr com.apple.quarantine "/Applications/SSTP Connect.app"
    ```
 
+### By hand on Linux
+
+1. Download `sstpconnect-<version>-linux-amd64.tar.gz` from the
+   [latest release](https://github.com/eliasthecactus/sstp-connect/releases/latest). For an ARM processor, take
+   `arm64`, also in the commands below.
+2. Unpack it in the folder of the download:
+
+   ```bash
+   tar -xzf sstpconnect-*-linux-amd64.tar.gz
+   ```
+
+3. Copy the program:
+
+   ```bash
+   install -D sstpconnect-*-linux-amd64/sstpconnect ~/.local/bin/sstpconnect
+   ```
+
+4. Open the settings:
+
+   ```bash
+   ~/.local/bin/sstpconnect
+   ```
+
+If `sstpconnect` alone is not found, log in again, or add `~/.local/bin` to your `PATH`. Only the script adds the
+entry in the menu.
+
 <details>
 <summary>Check the signature of a download yourself</summary>
 
 ```bash
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.1/SSTP-Connect-0.5.1.zip
-curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.5.1/SSTP-Connect-0.5.1.zip.sig
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.6.0/SSTP-Connect-0.6.0.zip
+curl -fsSLO https://github.com/eliasthecactus/sstp-connect/releases/download/v0.6.0/SSTP-Connect-0.6.0.zip.sig
 curl -fsSLO https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/source/update_key.pub
-openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.5.1.zip.sig SSTP-Connect-0.5.1.zip
+openssl dgst -sha256 -verify update_key.pub -signature SSTP-Connect-0.6.0.zip.sig SSTP-Connect-0.6.0.zip
 ```
 
-The answer must be `Verified OK`.
+The answer must be `Verified OK`. For Linux, use the name of the `.tar.gz` file instead.
 
 </details>
 
 ### From the source
 
-You need Go 1.26 or later, and Xcode or its command line tools.
+You need Go 1.26 or later, and on macOS also Xcode or its command line tools.
 
 ```bash
 git clone https://github.com/eliasthecactus/sstp-connect.git
 cd sstp-connect
+```
+
+On macOS, this builds the app and copies it to `/Applications`:
+
+```bash
 make install
 ```
 
-### Uninstall
+On Linux, this builds the packages in `dist`. Install yours as described under [By hand on Linux](#by-hand-on-linux):
+
+```bash
+make linux
+cd dist
+```
+
+### Uninstall on macOS
 
 Quit the app, then remove its helper and the app:
 
@@ -145,6 +191,23 @@ rm -rf "/Applications/SSTP Connect.app" ~/Library/"Application Support"/"SSTP Co
 
 Your certificate stays in the Keychain. To remove it, open **Keychain Access**, delete it under
 **My Certificates**, and delete the entry *SSTP Connect* under **Passwords** if there is one.
+
+### Uninstall on Linux
+
+Disconnect and remove the helper and the service. This asks for your password:
+
+```bash
+sstpconnect uninstall
+```
+
+Then remove the program, its menu entry and icon:
+
+```bash
+rm -rf ~/.local/bin/sstpconnect ~/.local/share/sstpconnect ~/.local/share/applications/sstpconnect.desktop ~/.local/share/icons/hicolor/256x256/apps/sstpconnect.png
+```
+
+Your settings and certificates stay in `~/.config/sstpconnect`. Delete this folder too if you do not need them
+anymore, and the entries of *SSTP Connect* in your keyring.
 
 ## First connection
 
@@ -386,16 +449,17 @@ The app talks to your VPN server and to GitHub, nobody else. GitHub sees your IP
 
 ## Command line
 
-The VPN part also works without the window, for example over SSH. It uses the settings of the app, but needs
+Linux has [more commands](#commands). On the Mac, the VPN part also works without the window, for example over SSH. It uses the settings of the app, but needs
 the certificate as a file, because root cannot use your Keychain.
 
 ```bash
 cd "/Applications/SSTP Connect.app/Contents/MacOS"
-sudo P12_PASSWORD="..." ./sstpconnect connect ~/Library/"Application Support"/"SSTP Connect"/config.json ~/certificate.p12
+sudo ./sstpconnect connect ~/Library/"Application Support"/"SSTP Connect"/config.json ~/certificate.p12
 ```
 
-For password logins, use `VPN_PASSWORD` and leave out the file. <kbd>Ctrl</kbd> <kbd>C</kbd> disconnects. A
-password that you type like this ends up in the history of your shell, so clear it afterwards.
+For password logins, leave out the file. The program asks for the password, and <kbd>Ctrl</kbd> <kbd>C</kbd>
+disconnects. For scripts, there are the variables `P12_PASSWORD` and `VPN_PASSWORD`. Do not type them in front of
+the command, because that ends up in the history of your shell.
 
 <details>
 <summary>Write the settings file by hand</summary>
@@ -426,10 +490,114 @@ password that you type like this ends up in the history of your shell, so clear 
 
 | Command | Action |
 | --- | --- |
+| `sstpconnect import <profile> [root CA]` | Print the settings from an Intune profile |
 | `sstpconnect connect <settings> [certificate]` | Connect, needs `sudo` |
 | `sstpconnect uninstall` | Remove the helper, needs `sudo` |
 | `sstpconnect update` | Install the latest release |
 | `sstpconnect version` | Show the version |
+
+## Linux
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/linux-login-dark.png">
+    <img src="docs/linux-login-light.png" width="420" alt="The login settings in the terminal">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/linux-network-dark.png">
+    <img src="docs/linux-network-light.png" width="420" alt="Routes and DNS in the terminal while the VPN is connected">
+  </picture>
+</p>
+
+On Linux, SSTP Connect has the same functions as on the Mac, but its window is in the terminal. It also works over SSH.
+
+You need systemd, `ip` (package `iproute2`), and `systemd-resolved` for the internal names. All of them are there on
+current Ubuntu and Fedora.
+
+### Install it
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/eliasthecactus/sstp-connect/main/install.sh | sh
+```
+
+It installs to `~/.local/bin`, without administrator rights, and adds **SSTP Connect** to the menu of your desktop.
+There are also commands to install it [by hand](#by-hand-on-linux), [from the source](#from-the-source), and to
+[uninstall](#uninstall-on-linux) it.
+
+### Connect the first time
+
+1. Run `sstpconnect`, or open **SSTP Connect** from the menu.
+2. Press <kbd>Ctrl</kbd> <kbd>O</kbd> and choose your Intune profile. You can also drop a file on the terminal.
+3. Go to **Import .p12…** with <kbd>Tab</kbd> or the mouse and choose your certificate.
+4. If your computer does not trust the root CA of your company yet, choose it under **Internal root CA**.
+5. Press <kbd>Ctrl</kbd> <kbd>K</kbd> to connect. The first time, `sudo` asks for your password to install the helper.
+
+The VPN stays connected when you close the window or the terminal.
+
+| Key | Action |
+| --- | --- |
+| <kbd>Ctrl</kbd> <kbd>K</kbd> | Connect or disconnect |
+| <kbd>Ctrl</kbd> <kbd>O</kbd> | Load an Intune profile |
+| <kbd>Ctrl</kbd> <kbd>T</kbd>, or <kbd>F2</kbd> to <kbd>F5</kbd> | Change the tab |
+| <kbd>Tab</kbd>, <kbd>↑</kbd> and <kbd>↓</kbd> | Change the field |
+| <kbd>Enter</kbd> | Press a button, or start a new line in a list |
+| <kbd>Ctrl</kbd> <kbd>Q</kbd> | Close the window |
+
+### Commands
+
+| Command | Action |
+| --- | --- |
+| `sstpconnect` | Open the settings |
+| `sstpconnect up` | Connect with the saved settings |
+| `sstpconnect down` | Disconnect |
+| `sstpconnect status` | Show the state. For scripts: the exit code is 0 only while connected |
+| `sstpconnect log` | Show the last messages |
+| `sstpconnect certificate <file.p12>` | Import a certificate and use it |
+| `sstpconnect uninstall` | Remove the helper and the service |
+
+### What is different from the Mac
+
+- **There is no icon in the menu bar.** You get a notification if the connection ends for good while the window is
+  closed.
+- **Programs that run as your user can read the private key** while your keyring is unlocked, because the keyrings
+  of Linux have no keys that cannot be exported. The key is in GNOME Keyring, KWallet or another keyring with the
+  Secret Service.
+- **Without a keyring**, for example on a server, the key stays in a `.p12` file that is encrypted with your
+  password. You type the password for each connection, so it cannot connect by itself.
+- **The proxy** is set only on GNOME and desktops that use its settings (Cinnamon, Budgie, Unity, Pantheon).
+  Elsewhere, the window shows it as a warning.
+- **Internal names need `systemd-resolved`.** Without it, the connection works, but only with IP addresses. If the
+  window says that `/etc/resolv.conf` does not point to it, this changes it:
+
+  ```bash
+  sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+  ```
+
+### What it changes on your computer
+
+| Where | What | When |
+| --- | --- | --- |
+| `sstp0` interface, routes, settings of `systemd-resolved` | The connection | While connected |
+| `/usr/local/libexec/sstpconnect-helper` | The helper, only root can change it | Until `sstpconnect uninstall` |
+| `/etc/systemd/system/sstpconnect-<user>*` | Lets systemd start the helper for this user | Until `sstpconnect uninstall` |
+| `~/.config/systemd/user/sstpconnect.service` | The service that holds the connection | Until `sstpconnect uninstall` |
+| `~/.config/sstpconnect` | Settings and certificates | Stays |
+| Your keyring | Private key, password if you want | Stays |
+| `~/.local/bin/sstpconnect`, `~/.local/share` | The program, its menu entry, icon and licenses | Stays |
+
+### Without the service
+
+One command is enough where there is no systemd for your user, for example in a container. It needs root, stays in the
+terminal, and <kbd>Ctrl</kbd> <kbd>C</kbd> disconnects:
+
+```bash
+sstpconnect import profile.xml root-ca.pem > config.json
+sudo ~/.local/bin/sstpconnect connect config.json certificate.p12
+```
+
+After a crash of this command, routes for networks outside the VPN stay until the next connection. To reach the VPN
+server through a proxy, set `https_proxy` and keep it with `sudo --preserve-env=https_proxy`.
 
 ## How it works
 
@@ -456,6 +624,9 @@ flowchart TB
 When the app ends, its pipe to the agent closes. The agent then closes the socket, and the helper
 disconnects and cleans up. That is why nothing stays behind, even after a crash of the app. If the helper itself
 crashes, macOS removes the interface, its routes and the DNS settings.
+
+On Linux, a service of your user does the work of the app and the agent. It holds the connection and signs with the key
+from your keyring, and the window and the commands talk to it. The helper is the same, started by systemd.
 
 This is a login with a certificate inside PEAP:
 
@@ -494,9 +665,10 @@ sequenceDiagram
 ```bash
 make            # list of all commands
 make app        # build dist/SSTP Connect.app
+make linux      # build the program for Linux
 make test       # automated tests, about half a minute
 make test-slow  # also the detection of a dead server, about 2 minutes
-make test-root  # real interface, routes and DNS of this Mac, asks for your password
+make test-root  # real interface, routes and DNS of this computer, asks for your password
 make fuzz       # random data for the parsers
 ```
 
@@ -520,6 +692,8 @@ and a root CA to `build/test-server`. Load them in the app and connect.
   different packet sizes, refused logins, forged and untrusted servers, reconnecting.
 - Logins with a key that stays in the Keychain, and the Keychain code itself with a temporary keychain.
 - Real network interface, routes, DNS and proxy on macOS, and the installation of the helper.
+- Real network interface, routes and DNS on Linux with `systemd-resolved`, and the installation of the helper.
+- The window for the terminal, with keys on a simulated screen. The service with and without a keyring.
 - Routes of other networks and VPNs, which must survive a connection.
 - Updates and the install script with changed, unsigned and relabelled releases.
 
@@ -550,16 +724,22 @@ with a real RRAS and NPS server. Does something not work with yours? Please
 | --- | --- |
 | `main.go` | Start as agent, as root helper or from the command line |
 | `agent.go` | Requests of the app, settings file, connection to the helper |
-| `helper_darwin.go` | Installs and starts the part that runs as root |
+| `helper.go`, `helper_darwin.go`, `helper_linux.go` | Installs and starts the part that runs as root |
 | `signer.go` | Signatures with a key that stays in the Keychain |
 | `config.go` | Settings, checks, import of the XML |
 | `creds.go` | `.p12` file, checks of the NPS certificate |
 | `sstp.go` | SSTP over TLS, crypto binding |
 | `session.go` | PPP (LCP and IPCP), keep-alive, reconnect |
 | `eap.go`, `mschap.go` | EAP-TLS, PEAP version 0, MS-CHAPv2 |
-| `update.go`, `update_key.pub` | Updates from GitHub releases, public key |
+| `update.go`, `update_darwin.go`, `update_linux.go`, `update_key.pub` | Updates from GitHub releases, public key |
+| `os.go` | Routes and lock, the same on both systems |
 | `os_darwin.go` | Interface, routes and DNS on macOS |
-| `os_linux.go` | Only so that the tests also run on Linux |
+| `os_linux.go` | Interface, routes and DNS on Linux |
+| `dns.go` | Different DNS servers per domain on Linux |
+| `service_linux.go`, `client_linux.go` | The background service on Linux, and the commands that use it |
+| `tui_linux.go` | The window in the terminal |
+| `keyring_linux.go` | Certificates, signatures and password on Linux |
+| `desktop_linux.go` | Network changes, sleep, notifications, start at login and proxy on Linux |
 | `server_test.go` | The practice server |
 
 </details>

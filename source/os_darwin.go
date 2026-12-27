@@ -67,20 +67,11 @@ func (u *utun) Write(p []byte) (int, error) {
 
 func (u *utun) Close() error { return u.f.Close() }
 
-// sh runs a program of macOS. Replaced in tests.
-var sh = func(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%s %s: %s", filepath.Base(name), strings.Join(args, " "), strings.TrimSpace(string(out)))
-	}
-	return string(out), nil
-}
-
 const resolverDir = "/etc/resolver"
 const marker = "# created by SSTP Connect"
 
-// cleanStaleDNS removes the files that versions up to 0.4.0 left behind after a crash.
-func cleanStaleDNS() {
+// cleanStale removes the files that versions up to 0.4.0 left behind after a crash.
+func cleanStale() {
 	files, _ := filepath.Glob(resolverDir + "/*")
 	found := false
 	for _, f := range files {
@@ -98,8 +89,6 @@ func flushDNS() {
 	sh("/usr/bin/dscacheutil", "-flushcache")
 	sh("/usr/bin/killall", "-HUP", "mDNSResponder")
 }
-
-var errRouteExists = errors.New("this route exists already")
 
 // route changes the routing table. The program ends with exit code 0 even if it could not do
 // anything, so its output has to be read.
@@ -161,32 +150,7 @@ func configure(n netSettings, log, warn func(string, ...any)) (undo func(), err 
 		}
 		return err
 	}
-	direct := slices.Clone(n.Exclude)
-	if server := n.Server.String() + "/32"; covers(n.Routes, n.Server) && !slices.Contains(direct, server) {
-		direct = append(direct, server)
-	}
-	for _, r := range direct {
-		addr, _, _ := strings.Cut(r, "/")
-		hop, err := nextHop(addr)
-		if err == nil {
-			err = add(r, hop)
-		}
-		if err != nil && err != errRouteExists { // if it exists, the way there is already the right one
-			warn("%s could not be kept outside the VPN: %v", r, err)
-			continue
-		}
-		log("Outside the VPN: %s", r)
-	}
-	for _, r := range n.Routes {
-		switch err := add(r, []string{"-interface", n.Name}); err {
-		case nil:
-			log("Route %s", r)
-		case errRouteExists:
-			warn("%s does not go through the VPN, because your own network or another VPN already uses it.", r)
-		default:
-			warn("%s does not go through the VPN: %v", r, err)
-		}
-	}
+	setRoutes(n, []string{"-interface", n.Name}, add, log, warn)
 	n.Resolvers = slices.DeleteFunc(slices.Clone(n.Resolvers), func(r resolver) bool {
 		f := filepath.Join(resolverDir, r.Domain)
 		_, err := os.Lstat(f)
@@ -254,8 +218,26 @@ func listStore() (string, error) {
 	return string(b), err
 }
 
-// proxySettings returns the proxy settings of this Mac as text.
-func proxySettings() string {
+// systemProxy returns the HTTPS proxy that this Mac uses for a host.
+func systemProxy(host string) string {
 	out, _ := sh("/usr/sbin/scutil", "--proxy")
-	return out
+	return parseProxy(out, host)
+}
+
+// settingsName is the folder in ~/Library/Application Support.
+const settingsName = "SSTP Connect"
+
+const getTermios, setTermios = unix.TIOCGETA, unix.TIOCSETA
+
+const usage = `usage: sstpconnect update | version
+       sstpconnect import profile.xml [root-ca.pem] > config.json
+       sudo sstpconnect connect config.json [certificate.p12]
+       sudo sstpconnect uninstall`
+
+// systemCommand runs the commands that exist only on macOS.
+func systemCommand(arg func(int) string) (done bool, err error) {
+	if arg(1) == "agent" { // started by the app, talks over standard input and output
+		return true, runAgent()
+	}
+	return false, nil
 }

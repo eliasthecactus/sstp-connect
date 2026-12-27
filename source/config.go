@@ -54,6 +54,15 @@ type Config struct {
 	P12         []byte   `json:"p12,omitempty"`
 	P12Password string   `json:"p12Password,omitempty"`
 	Password    string   `json:"password,omitempty"`
+
+	// The HTTPS proxy on the way to the VPN server, name:port. Only on Linux, where the helper cannot
+	// see the settings of the user. Never saved.
+	Via string `json:"via,omitempty"`
+}
+
+// defaultConfig are the settings before anything is imported or changed.
+func defaultConfig() Config {
+	return Config{Method: MethodPEAPTLS, ClassRoute: true, RequireBinding: true}
 }
 
 var domainRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9])?)*$`)
@@ -194,6 +203,9 @@ func (c *Config) normalize() error {
 			}
 			(*l)[i] = p.Masked().String()
 		}
+	}
+	if c.Via != "" && !proxyRe.MatchString(c.Via) {
+		return fmt.Errorf("%q is not a valid proxy", c.Via)
 	}
 	c.Proxy = tidy(c.Proxy)
 	if short := strings.TrimSuffix(strings.TrimPrefix(c.Proxy, "http://"), "/"); proxyRe.MatchString(short) {

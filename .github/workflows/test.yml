@@ -41,4 +41,12 @@ jobs:
           go-version: stable
           cache: false
       - run: make test-go
+      - name: Real interface, routes and DNS
+        run: make test-root
+      - name: The service with a keyring
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dbus gnome-keyring
+          make test-keyring
+      - run: make linux
       - run: shellcheck install.sh

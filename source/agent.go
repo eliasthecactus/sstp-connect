@@ -2,7 +2,7 @@ package main
 
 // The agent runs next to the window of the app, as the same user. The app sends requests as JSON
 // lines to its standard input and reads answers and events from its standard output. When the app
-// ends, the input closes and the agent disconnects.
+// ends, the input closes and the agent disconnects. On Linux, the background service contains an agent.
 
 import (
 	"bufio"
@@ -18,11 +18,8 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	pkcs12 "software.sslmate.com/src/go-pkcs12"
@@ -37,6 +34,8 @@ type request struct {
 	Now      bool    `json:"now"`
 	Sig      []byte  `json:"sig"`
 	Error    string  `json:"error"`
+	Name     string  `json:"name"`   // only on Linux, a certificate
+	Window   bool    `json:"window"` // only on Linux, somebody sees the messages
 }
 
 type event struct {
@@ -46,11 +45,11 @@ type event struct {
 	Status *Status      `json:"status,omitempty"`
 	Log    string       `json:"log,omitempty"`
 	Sign   *signRequest `json:"sign,omitempty"`
+	Ask    bool         `json:"ask,omitempty"` // only on Linux, the request needs a password
 }
 
 type agent struct {
-	outMu sync.Mutex
-	out   *json.Encoder
+	send func(event)
 
 	mu       sync.Mutex
 	dir      string
@@ -64,21 +63,13 @@ type agent struct {
 	asked    time.Time
 }
 
-func (a *agent) send(e event) {
-	a.outMu.Lock()
-	defer a.outMu.Unlock()
-	a.out.Encode(e)
-}
-
 func (a *agent) setStatus(s Status) { // with a.mu held
 	a.st = s
 	a.send(event{Status: &s})
 }
 
 func (a *agent) save() error {
-	c := a.cfg
-	c.Password, c.P12Password, c.P12, c.Certs = "", "", nil, nil
-	b, _ := json.MarshalIndent(c, "", " ")
+	b, _ := json.MarshalIndent(view(a.cfg), "", " ")
 	tmp := filepath.Join(a.dir, "config.tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
@@ -185,9 +176,8 @@ func (a *agent) tell(m agentMessage) {
 	}
 }
 
-// repack reads any .p12 file and writes one for the Keychain of macOS, which does not know the
-// newer formats. The result only exists in memory and has a random password.
-func repack(data []byte, password string) (any, error) {
+// readCertificate reads a .p12 file with a certificate for logins.
+func readCertificate(data []byte, password string) (*credentials, error) {
 	cr, err := loadCredentials(&Config{Method: MethodTLS, P12: data, P12Password: password, Username: "-"}, nil)
 	if err != nil {
 		return nil, err
@@ -202,24 +192,45 @@ func repack(data []byte, password string) (any, error) {
 			return nil, errors.New("this certificate is not meant for logins (purpose \"client authentication\" is missing)")
 		}
 	}
-	var chain []*x509.Certificate
+	return cr, nil
+}
+
+// between returns the certificates between the one of the user and the root CA.
+func (cr *credentials) between() (chain []*x509.Certificate) {
 	for _, b := range cr.cert.Certificate[1:] {
 		if c, err := x509.ParseCertificate(b); err == nil {
 			chain = append(chain, c)
 		}
 	}
-	pw := make([]byte, 16)
-	rand.Read(pw)
-	pass := hex.EncodeToString(pw)
-	b, err := pkcs12.LegacyDES.Encode(cr.cert.PrivateKey, leaf, chain, pass)
-	if err != nil {
-		return nil, err
-	}
-	var ca []byte
+	return chain
+}
+
+// rootsPEM returns the root CAs that were in the .p12 file.
+func (cr *credentials) rootsPEM() (ca []byte) {
 	for _, c := range cr.p12Roots {
 		ca = append(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
 	}
-	return map[string]any{"id": fmt.Sprintf("%x", sha256.Sum256(leaf.Raw)), "p12": b, "password": pass, "ca": ca}, nil
+	return ca
+}
+
+func fingerprint(c *x509.Certificate) string { return fmt.Sprintf("%x", sha256.Sum256(c.Raw)) }
+
+// repack reads any .p12 file and writes one for the Keychain of macOS, which does not know the
+// newer formats. The result only exists in memory and has a random password.
+func repack(data []byte, password string) (any, error) {
+	cr, err := readCertificate(data, password)
+	if err != nil {
+		return nil, err
+	}
+	leaf := cr.cert.Leaf
+	pw := make([]byte, 16)
+	rand.Read(pw)
+	pass := hex.EncodeToString(pw)
+	b, err := pkcs12.LegacyDES.Encode(cr.cert.PrivateKey, leaf, cr.between(), pass)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": fingerprint(leaf), "p12": b, "password": pass, "ca": cr.rootsPEM()}, nil
 }
 
 // checkUpdate asks GitHub at most once an hour, unless the user wants it now.
@@ -244,7 +255,7 @@ func (a *agent) update() error {
 	if err := updatesReady(); err != nil {
 		return err
 	}
-	app, err := bundlePath()
+	app, err := installedPath()
 	if err != nil {
 		return err
 	}
@@ -264,45 +275,38 @@ func (a *agent) update() error {
 	return installUpdate(context.Background(), r, app)
 }
 
-// relaunch opens the app again as soon as the running one has ended.
-func relaunch() error {
-	app, err := bundlePath()
-	if err != nil {
-		return err
+// view returns the settings without secrets, which never go back and never on the disk.
+func view(c Config) Config {
+	c.P12, c.Certs, c.Password, c.P12Password, c.Via = nil, nil, "", "", ""
+	return c
+}
+
+// store checks and saves new settings. A draft can have mistakes, the user finishes it later.
+func (a *agent) store(new *Config, draft bool) (Config, error) {
+	if new == nil {
+		return Config{}, errors.New("settings are missing")
 	}
-	c := exec.Command("/bin/sh", "-c", `while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open "$2"`, "sh", strconv.Itoa(os.Getppid()), app)
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return c.Start()
+	c := *new
+	if err := c.normalize(); err != nil {
+		if !draft {
+			return c, err
+		}
+		c = *new
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg = view(c)
+	return c, a.save()
 }
 
 func (a *agent) handle(r request) (any, error) {
-	view := func(c Config) Config { // secrets never go back
-		c.P12, c.Certs, c.Password, c.P12Password = nil, nil, "", ""
-		return c
-	}
-	store := func(draft bool) (Config, error) {
-		if r.Config == nil {
-			return Config{}, errors.New("settings are missing")
-		}
-		c := *r.Config
-		if err := c.normalize(); err != nil {
-			if !draft {
-				return c, err
-			}
-			c = *r.Config // keep it as it is, the user finishes it later
-		}
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.cfg = view(c)
-		return c, a.save()
-	}
 	switch r.Cmd {
 	case "load":
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return map[string]any{"config": view(a.cfg), "version": version, "updates": updatesReady() == nil, "helper": helperInstalled()}, nil
 	case "save":
-		c, err := store(true)
+		c, err := a.store(r.Config, true)
 		return view(c), err
 	case "import":
 		var c Config
@@ -320,7 +324,7 @@ func (a *agent) handle(r request) (any, error) {
 		}
 		return cas[0].Subject.CommonName, nil
 	case "connect":
-		c, err := store(false)
+		c, err := a.store(r.Config, false)
 		if err == nil {
 			_, err = loadCredentials(&c, nil) // report problems before the administrator prompt
 		}
@@ -388,6 +392,11 @@ func (a *agent) run(in io.Reader) {
 			a.send(e)
 		}()
 	}
+	a.end()
+}
+
+// end disconnects and waits until the helper has cleaned up.
+func (a *agent) end() {
 	a.disconnect()
 	for range 100 {
 		a.mu.Lock()
@@ -401,21 +410,34 @@ func (a *agent) run(in io.Reader) {
 }
 
 func newAgent(dir string, out io.Writer) *agent {
-	a := &agent{dir: dir, out: json.NewEncoder(out), st: Status{State: "disconnected"}}
-	a.cfg = Config{Method: MethodPEAPTLS, ClassRoute: true, RequireBinding: true}
-	if b, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
-		json.Unmarshal(b, &a.cfg)
-	}
+	var mu sync.Mutex
+	enc := json.NewEncoder(out)
+	a := &agent{dir: dir, send: func(e event) { mu.Lock(); defer mu.Unlock(); enc.Encode(e) }, st: Status{State: "disconnected"}}
+	a.load()
 	return a
 }
 
-func runAgent() error {
+// load reads the settings file.
+func (a *agent) load() {
+	a.cfg = defaultConfig()
+	if b, err := os.ReadFile(filepath.Join(a.dir, "config.json")); err == nil {
+		json.Unmarshal(b, &a.cfg)
+	}
+}
+
+// settingsPath creates the folder for the settings of this user.
+func settingsPath() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
-		return err
+		return "", err
 	}
-	dir := filepath.Join(base, "SSTP Connect")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir := filepath.Join(base, settingsName)
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+func runAgent() error {
+	dir, err := settingsPath()
+	if err != nil {
 		return err
 	}
 	newAgent(dir, os.Stdout).run(os.Stdin)

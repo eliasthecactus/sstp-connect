@@ -224,4 +224,20 @@ func systemProxy(host string) string {
 	return parseProxy(out, host)
 }
 
+// settingsName is the folder in ~/Library/Application Support.
+const settingsName = "SSTP Connect"
+
 const getTermios, setTermios = unix.TIOCGETA, unix.TIOCSETA
+
+const usage = `usage: sstpconnect update | version
+       sstpconnect import profile.xml [root-ca.pem] > config.json
+       sudo sstpconnect connect config.json [certificate.p12]
+       sudo sstpconnect uninstall`
+
+// systemCommand runs the commands that exist only on macOS.
+func systemCommand(arg func(int) string) (done bool, err error) {
+	if arg(1) == "agent" { // started by the app, talks over standard input and output
+		return true, runAgent()
+	}
+	return false, nil
+}

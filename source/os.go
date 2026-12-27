@@ -67,23 +67,30 @@ func setRoutes(n netSettings, inside []string, add func(route string, hop []stri
 // lockVPN makes sure that there is only one connection on this computer. The one before may still be
 // cleaning up, so it waits a moment.
 func lockVPN(ctx context.Context) (io.Closer, error) {
-	f, err := os.OpenFile("/var/run/sstpconnect.lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
 	for range 50 {
-		if err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == nil {
-			return f, nil
+		if f, err := tryLock(); err != unix.EWOULDBLOCK {
+			return f, err
 		}
 		select {
 		case <-ctx.Done():
-			f.Close()
 			return nil, ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	f.Close()
 	return nil, errors.New("another SSTP connection is active on this computer")
+}
+
+// tryLock returns EWOULDBLOCK if there is a connection. The lock ends with the program, also after a crash.
+func tryLock() (io.Closer, error) {
+	f, err := os.OpenFile("/var/run/sstpconnect.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // askPassword reads a password from the terminal without showing it. Without a terminal, it is empty.

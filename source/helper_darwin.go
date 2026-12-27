@@ -6,7 +6,6 @@ package main
 // The program is a copy that only root can change, and only this user can open its socket.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -51,41 +49,8 @@ func (h helperFiles) plistText(uid int) string {
 
 // current reports whether the installed helper is the same program as this one.
 func (h helperFiles) current(uid int) bool {
-	st, err := os.Lstat(h.program)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o022 != 0 {
-		return false
-	}
-	if s, ok := st.Sys().(*syscall.Stat_t); !ok || s.Uid != 0 {
-		return false
-	}
-	if b, err := os.ReadFile(h.plist(uid)); err != nil || string(b) != h.plistText(uid) {
-		return false
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	ours, err := os.ReadFile(exe)
-	if err != nil {
-		return false
-	}
-	theirs, err := os.ReadFile(h.program)
-	return err == nil && bytes.Equal(ours, theirs)
-}
-
-// replaceFile exchanges a file in one step, so that there is never half a program.
-func replaceFile(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".sstpconnect-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name()) // fails if everything worked
-	_, err = f.Write(data)
-	err = errors.Join(err, f.Chown(0, 0), f.Chmod(mode), f.Close())
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	b, err := os.ReadFile(h.plist(uid))
+	return err == nil && string(b) == h.plistText(uid) && ownCopy(h.program)
 }
 
 func (h helperFiles) unload(uid int) {
@@ -187,43 +152,7 @@ var openHelper = func(ctx context.Context, approve func()) (net.Conn, error) {
 }
 
 func (h helperFiles) dial(ctx context.Context, uid int) (net.Conn, error) {
-	for i := 0; ; i++ {
-		c, err := (&net.Dialer{}).DialContext(ctx, "unix", h.socket(uid))
-		if err == nil {
-			if id, err := peerUID(c); err != nil || id != 0 {
-				c.Close()
-				return nil, errors.New("the helper does not run as root, nothing was sent to it")
-			}
-			return c, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if i == 10 {
-			return nil, errors.New("macOS does not start the helper. Allow SSTP Connect in the System Settings under General, Login Items & Extensions")
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
-// serveHelper talks to one agent. launchd has put the socket on standard input.
-func serveHelper(allowed string) error {
-	c, err := net.FileConn(os.Stdin)
-	if err != nil {
-		return errors.New("only launchd can start this")
-	}
-	// Nothing else may write to the socket, for example the message of a crash.
-	if null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0); err == nil {
-		for fd := range 3 {
-			unix.Dup2(int(null.Fd()), fd)
-		}
-	}
-	id, err := peerUID(c)
-	if err != nil || (id != 0 && strconv.Itoa(int(id)) != allowed) {
-		c.Close()
-		return errors.New("this user may not use the helper")
-	}
-	return runHelper(c)
+	return dialHelper(ctx, h.socket(uid), "macOS does not start the helper. Allow SSTP Connect in the System Settings under General, Login Items & Extensions")
 }
 
 // peerUID returns the user on the other side of a socket. For a socket of launchd, that is root.
@@ -245,3 +174,5 @@ func peerUID(c net.Conn) (uint32, error) {
 	}
 	return cred.Uid, nil
 }
+
+func dup2(from, to int) error { return unix.Dup2(from, to) }

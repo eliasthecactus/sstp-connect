@@ -3,7 +3,6 @@ package main
 // The system parts for Linux: a TUN interface, routes with ip (iproute2), DNS with systemd-resolved.
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -175,20 +174,55 @@ func systemProxy(host string) string {
 	return net.JoinHostPort(u.Hostname(), port)
 }
 
+// settingsName is the folder in ~/.config.
+const settingsName = "sstpconnect"
+
 const getTermios, setTermios = unix.TCGETS, unix.TCSETS
 
-// The helper belongs to the window, which exists only for macOS.
-var errMacOnly = errors.New("only on macOS")
+const usage = `usage: sstpconnect                     open the settings
+       sstpconnect up | down | status | log
+       sstpconnect certificate file.p12
+       sstpconnect update | version
+       sudo sstpconnect uninstall       remove the helper
+Without the background service:
+       sstpconnect import profile.xml [root-ca.pem] > config.json
+       sudo sstpconnect connect config.json [certificate.p12]`
 
-type noHelper struct{}
+// systemCommand runs the commands that exist only on Linux.
+func systemCommand(arg func(int) string) (done bool, err error) {
+	switch arg(1) {
+	case "":
+		if _, err := unix.IoctlGetTermios(int(os.Stdout.Fd()), getTermios); err != nil {
+			return false, nil
+		}
+		err = notRoot(runWindow)
+	case "up":
+		err = notRoot(runUp)
+	case "down":
+		err = notRoot(runDown)
+	case "status":
+		err = notRoot(runStatus)
+	case "log":
+		err = notRoot(runLog)
+	case "certificate":
+		if arg(2) == "" {
+			return false, nil
+		}
+		err = notRoot(func() error { return runCertificate(arg(2)) })
+	case "service": // started by systemd for the user
+		err = runService()
+	case "cleanup": // started as root by systemd, after the helper has ended
+		err = cleanUp()
+	default:
+		return false, nil
+	}
+	return true, err
+}
 
-func (noHelper) install(int) error { return errMacOnly }
-func (noHelper) uninstall() error  { return errMacOnly }
-
-var helper noHelper
-
-var openHelper = func(context.Context, func()) (net.Conn, error) { return nil, errMacOnly }
-
-func helperInstalled() bool              { return false }
-func removeHelper(context.Context) error { return errMacOnly }
-func serveHelper(string) error           { return errMacOnly }
+// notRoot stops somebody who puts sudo in front out of habit. The settings of root are not theirs.
+func notRoot(f func() error) error {
+	if os.Geteuid() == 0 && os.Getenv("SUDO_UID") != "" {
+		return errors.New("run this without sudo")
+	}
+	return f()
+}

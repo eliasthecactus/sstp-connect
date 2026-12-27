@@ -27,17 +27,24 @@ func main() {
 	}
 	fail := func(err error) {
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "ERROR:", err)
+			if err.Error() != "" {
+				fmt.Fprintln(os.Stderr, "ERROR:", err)
+			}
 			os.Exit(1)
 		}
 	}
+	if done, err := systemCommand(arg); done {
+		fail(err)
+		return
+	}
 	switch arg(1) {
-	case "agent": // started by the app, talks over standard input and output
-		fail(runAgent())
-	case "serve": // started as root by launchd, talks to the agent of one user
+	case "serve": // started as root by launchd or systemd, talks to the agent of one user
 		fail(serveHelper(arg(2)))
-	case "install": // started as root by the agent, once
+	case "install": // started as root, once
 		uid, err := strconv.Atoi(arg(2))
+		if arg(2) == "" { // typed by the user, with sudo in front
+			uid, err = strconv.Atoi(os.Getenv("SUDO_UID"))
+		}
 		fail(err)
 		fail(helper.install(uid))
 	case "uninstall":
@@ -51,7 +58,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Println("usage: sstpconnect update | version\n       sstpconnect import profile.xml [root-ca.pem] > config.json\n       sudo sstpconnect connect config.json [certificate.p12]\n       sudo sstpconnect uninstall")
+		fmt.Println(usage)
 		os.Exit(2)
 	}
 }

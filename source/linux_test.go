@@ -3,14 +3,19 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -18,6 +23,15 @@ import (
 func out(name string, args ...string) string {
 	b, _ := exec.Command(name, args...).CombinedOutput()
 	return string(b)
+}
+
+// TestMain lets systemd start this test program as the helper.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && (os.Args[1] == "serve" || os.Args[1] == "cleanup") {
+		main()
+		return
+	}
+	os.Exit(m.Run())
 }
 
 func way(addr string) string {
@@ -218,5 +232,122 @@ func TestLinux(t *testing.T) {
 	}
 	if p := l.problems(); p != "" {
 		t.Error("server: ", p)
+	}
+}
+
+// TestLinuxHelper installs the helper under another name, connects through it and removes it.
+func TestLinuxHelper(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs administrator rights, use: make test-root")
+	}
+	os.MkdirAll("/usr/local/libexec", 0o755)
+	dir, err := os.MkdirTemp("/usr/local/libexec", ".sstp-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(dir, 0o755)
+	defer os.RemoveAll(dir)
+	h := helperFiles{"sstpconnecttest", filepath.Join(dir, "program"), "/etc/systemd/system", "/run"}
+	const uid, nobody = 1000, 65534
+	for range 2 { // the second time is an update
+		if err := h.install(uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer h.uninstall()
+	if !h.current(uid) || h.current(uid+1) {
+		t.Error("the installation is not recognized")
+	}
+	if st, err := os.Stat(h.socket(uid)); err != nil || st.Mode().Perm() != 0o600 || st.Sys().(*syscall.Stat_t).Uid != uid {
+		t.Error("rights of the socket: ", st, err)
+	}
+	c := exec.Command("test", "-w", h.socket(uid))
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: nobody, Gid: nobody}}
+	if c.Run() == nil {
+		t.Error("another user can use the helper")
+	}
+
+	l := newLab(t, MethodPEAPMSCHAP, func(l *lab) {
+		l.cfg.DNSSuffixes, l.cfg.DNSRules, l.cfg.Exclude = []string{testDomain}, nil, []string{"198.18.255.0/24"}
+	})
+	dial := func() (*net.UnixConn, *bufio.Scanner) {
+		t.Helper()
+		c, err := h.dial(context.Background(), uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(30 * time.Second))
+		json.NewEncoder(c).Encode(l.cfg)
+		return c.(*net.UnixConn), bufio.NewScanner(c)
+	}
+	wait := func(sc *bufio.Scanner, state string) {
+		t.Helper()
+		for sc.Scan() {
+			var s Status
+			if json.Unmarshal(sc.Bytes(), &s); s.State == state {
+				return
+			}
+			if s.Error != "" {
+				t.Fatal(s.Error)
+			}
+		}
+		t.Fatalf("the helper ended before it was %s\n%s", state, out("journalctl", "-n", "20", "--no-pager"))
+	}
+	clean := func(when string) {
+		t.Helper()
+		for i := 0; ; i++ {
+			r, d := out("ip", "route", "show", "proto", routeMark), out("resolvectl", "domain")
+			if r == "" && !strings.Contains(d, testDomain) {
+				return
+			}
+			if i == 50 {
+				t.Fatalf("left behind after %s:\n%s\n%s", when, r, d)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	works := func() {
+		t.Helper()
+		if s := out("ping", "-n", "-c", "2", "-i", "0.2", "-W", "5", "198.18.0.1"); !strings.Contains(s, " 2 received") {
+			t.Error(s)
+		}
+		if s := out("resolvectl", "query", "-4", "--cache=no", "intranet."+testDomain); !strings.Contains(s, "198.18.0.1") {
+			t.Error(s)
+		}
+	}
+
+	u, sc := dial()
+	wait(sc, "connected")
+	works()
+	if err := cleanUp(); err != nil || out("ip", "route", "show", "proto", routeMark) == "" {
+		t.Error("the clean-up of another helper removed the routes of this connection: ", err)
+	}
+	u.CloseWrite()
+	wait(sc, "disconnected")
+	u.Close()
+	clean("disconnecting")
+
+	u, sc = dial()
+	wait(sc, "connected")
+	u.Close() // the service of the user died
+	clean("the end of the service")
+
+	u, sc = dial()
+	wait(sc, "connected")
+	// Only the helper, like in a crash. Without this option, systemd kills the clean-up as well.
+	if s := out("systemctl", "kill", "--kill-whom=main", "--signal=KILL", h.unit(uid)+"@*.service"); s != "" {
+		t.Error(s)
+	}
+	u.Close()
+	clean("a crash of the helper")
+
+	if err := h.uninstall(); err != nil {
+		t.Error(err)
+	}
+	if files, _ := filepath.Glob("/etc/systemd/system/" + h.name + "*"); len(files) != 0 {
+		t.Error("left behind: ", files)
+	}
+	if _, err := os.Stat(h.socket(uid)); err == nil {
+		t.Error("the socket is still there")
 	}
 }

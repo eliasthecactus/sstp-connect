@@ -402,7 +402,7 @@ func (a *agent) run(in io.Reader) {
 
 func newAgent(dir string, out io.Writer) *agent {
 	a := &agent{dir: dir, out: json.NewEncoder(out), st: Status{State: "disconnected"}}
-	a.cfg = Config{Method: MethodPEAPTLS, ClassRoute: true, RequireBinding: true}
+	a.cfg = defaultConfig()
 	if b, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
 		json.Unmarshal(b, &a.cfg)
 	}

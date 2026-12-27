@@ -43,7 +43,7 @@ type sstpConn struct {
 	hashBits byte
 }
 
-// dialTCP connects to the VPN server, through the HTTP proxy of this Mac if there is one.
+// dialTCP connects to the VPN server, through the HTTP proxy of this computer if there is one.
 func dialTCP(ctx context.Context, host, addr string, log func(string, ...any)) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	if proxy := findProxy(host); proxy != "" {
@@ -85,7 +85,7 @@ func findProxy(host string) string {
 	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
 		return ""
 	}
-	return parseProxy(proxySettings(), host)
+	return systemProxy(host)
 }
 
 // parseProxy finds the HTTPS proxy for a host in the output of "scutil --proxy".

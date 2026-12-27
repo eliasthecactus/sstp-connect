@@ -41,4 +41,7 @@ jobs:
           go-version: stable
           cache: false
       - run: make test-go
+      - name: Real interface, routes and DNS
+        run: make test-root
+      - run: make linux
       - run: shellcheck install.sh

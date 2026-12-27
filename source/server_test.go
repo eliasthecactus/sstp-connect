@@ -18,12 +18,15 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"hash"
 	"io"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -693,4 +696,38 @@ func checksum(b []byte) uint16 {
 		s = s>>16 + s&0xffff
 	}
 	return ^uint16(s)
+}
+
+const testDomain = "sstp-connect.test"
+
+// TestServe runs the test server for trying out the finished app. Run it with: make test-server
+func TestServe(t *testing.T) {
+	dir := os.Getenv("SSTP_SERVE")
+	if dir == "" {
+		t.Skip("only for: make test-server")
+	}
+	l := newLab(t, MethodPEAPTLS, nil)
+	h := strings.ToUpper(thumb(l.ca.cert))
+	if _, err := hex.DecodeString(h); err != nil {
+		t.Fatal(err)
+	}
+	x := strings.NewReplacer("INNER", "13", "vpn1.corp.test;VPN One", l.cfg.Server+";Test", "nps2.corp.test", "nps9.corp.test",
+		"00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 11 22 33", h, "<Address>10.0.0.0</Address><PrefixSize>8<", "<Address>198.18.0.0</Address><PrefixSize>16<",
+		"10.9.9.9", "198.18.255.1", "10.0.0.53,10.0.0.54", "198.18.0.53", "<DomainName>.corp.test", "<DomainName>."+testDomain,
+		"<DnsSuffix>corp.test", "<DnsSuffix>"+testDomain).Replace(profile)
+	os.MkdirAll(dir, 0o700)
+	for name, b := range map[string][]byte{"test-profile.xml": []byte(x), "test-user.p12": l.cfg.P12, "test-root.pem": l.ca.pem()} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fmt.Printf("\nTest server on %s\nFiles for the app: %s\nCertificate password: secret (only for this test certificate)\nWhen connected, try: ping 198.18.0.1   and   ping intranet.%s   and   ping intranet\nStop with Ctrl-C\n\n", l.cfg.Server, dir, testDomain)
+	seen := ""
+	for {
+		time.Sleep(time.Second)
+		if s := fmt.Sprintf("logins %d, connected %d, clean disconnects %d, problems: %q", l.logins.Load(), l.up.Load(), l.goodbye.Load(), l.problems()); s != seen {
+			fmt.Println(time.Now().Format("15:04:05"), s)
+			seen = s
+		}
+	}
 }

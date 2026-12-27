@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -269,6 +270,10 @@ func runUpdate() error {
 	}
 	if !newer(r.Version, version) {
 		fmt.Println("SSTP Connect", version, "is up to date")
+		return nil
+	}
+	if runtime.GOOS != "darwin" {
+		fmt.Println("Version", r.Version, "is available:", r.Page)
 		return nil
 	}
 	app, err := bundlePath()

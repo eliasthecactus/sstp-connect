@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -245,26 +244,4 @@ func peerUID(c net.Conn) (uint32, error) {
 		return 0, err
 	}
 	return cred.Uid, nil
-}
-
-// lockVPN makes sure that there is only one connection on this Mac. The one before may still be
-// cleaning up, so it waits a moment.
-func lockVPN(ctx context.Context) (io.Closer, error) {
-	f, err := os.OpenFile("/var/run/sstpconnect.lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for range 50 {
-		if err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == nil {
-			return f, nil
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	f.Close()
-	return nil, errors.New("another SSTP connection is active on this Mac")
 }

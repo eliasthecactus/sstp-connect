@@ -592,7 +592,7 @@ func runVPN(ctx context.Context, cfg *Config, sign signFunc, check <-chan struct
 		fail(err)
 		return
 	}
-	cleanStaleDNS()
+	cleanStale()
 	worked, delay, cut := false, retryDelay, 0
 	for {
 		s := &session{cfg: cfg, creds: creds, report: report, check: check}

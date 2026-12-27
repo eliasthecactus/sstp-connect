@@ -6,7 +6,8 @@
 
 <p align="center">
   A native SSTP VPN client for macOS that works with Microsoft RRAS and NPS.<br>
-  Load your Intune profile, choose your certificate, connect.
+  Load your Intune profile, choose your certificate, connect.<br>
+  On Linux, it works from the <a href="#linux">command line</a>.
 </p>
 
 <p align="center">
@@ -45,6 +46,7 @@ every firewall. macOS has no client for it. SSTP Connect is a small app that fil
 - [Security](#security)
 - [Limits](#limits)
 - [Command line](#command-line)
+- [Linux](#linux)
 - [How it works](#how-it-works)
 - [Development](#development)
 - [License](#license)
@@ -391,11 +393,12 @@ the certificate as a file, because root cannot use your Keychain.
 
 ```bash
 cd "/Applications/SSTP Connect.app/Contents/MacOS"
-sudo P12_PASSWORD="..." ./sstpconnect connect ~/Library/"Application Support"/"SSTP Connect"/config.json ~/certificate.p12
+sudo ./sstpconnect connect ~/Library/"Application Support"/"SSTP Connect"/config.json ~/certificate.p12
 ```
 
-For password logins, use `VPN_PASSWORD` and leave out the file. <kbd>Ctrl</kbd> <kbd>C</kbd> disconnects. A
-password that you type like this ends up in the history of your shell, so clear it afterwards.
+For password logins, leave out the file. The program asks for the password, and <kbd>Ctrl</kbd> <kbd>C</kbd>
+disconnects. For scripts, there are the variables `P12_PASSWORD` and `VPN_PASSWORD`. Do not type them in front of
+the command, because that ends up in the history of your shell.
 
 <details>
 <summary>Write the settings file by hand</summary>
@@ -426,10 +429,59 @@ password that you type like this ends up in the history of your shell, so clear 
 
 | Command | Action |
 | --- | --- |
+| `sstpconnect import <profile> [root CA]` | Print the settings from an Intune profile |
 | `sstpconnect connect <settings> [certificate]` | Connect, needs `sudo` |
-| `sstpconnect uninstall` | Remove the helper, needs `sudo` |
-| `sstpconnect update` | Install the latest release |
+| `sstpconnect uninstall` | Remove the helper, needs `sudo`, only macOS |
+| `sstpconnect update` | Install the latest release. On Linux, it only says if there is one |
 | `sstpconnect version` | Show the version |
+
+## Linux
+
+On Linux, there is only the command line, without a window, a menu or a helper. The VPN part is the same as on the
+Mac: login types, routes, a DNS server per domain, reconnecting and cleaning up.
+
+You need `ip` (package `iproute2`), and `systemd-resolved` for the internal names. Both are there on current Ubuntu
+and Fedora.
+
+1. Download `sstpconnect-<version>-linux-amd64.tar.gz`, or `arm64`, from the
+   [latest release](https://github.com/eliasthecactus/sstp-connect/releases/latest). Or build it with `make linux`,
+   which needs Go 1.26 or later, and find it in `dist`.
+2. Install the program:
+
+   ```bash
+   tar -xzf sstpconnect-*-linux-*.tar.gz
+   sudo install sstpconnect-*/sstpconnect /usr/local/bin/
+   ```
+
+3. Turn your Intune profile into settings, once. The root CA of your company is only needed if your computer does not
+   trust it yet:
+
+   ```bash
+   sstpconnect import profile.xml root-ca.pem > config.json
+   ```
+
+   Without a profile, [write the file by hand](#command-line). For password logins, enter your `username` in it.
+4. Connect. The program asks for the password of the certificate file, <kbd>Ctrl</kbd> <kbd>C</kbd> disconnects:
+
+   ```bash
+   sudo sstpconnect connect config.json certificate.p12
+   ```
+
+What is different from the Mac:
+
+- **Internal names need `systemd-resolved`.** Without it, the connection works, but only with IP addresses. If the
+  program says that `/etc/resolv.conf` does not point to it, this changes it:
+
+  ```bash
+  sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+  ```
+
+- The proxy from the profile is only shown, because Linux has no common setting for it.
+- To reach the VPN server through a proxy, set `https_proxy` and keep it with
+  `sudo --preserve-env=https_proxy sstpconnect ...`.
+- A lost connection is noticed after up to 50 seconds, also after sleep.
+- After a crash, Linux removes the interface, its routes and the DNS settings. Routes for networks outside the VPN
+  stay until the next connection.
 
 ## How it works
 
@@ -494,9 +546,10 @@ sequenceDiagram
 ```bash
 make            # list of all commands
 make app        # build dist/SSTP Connect.app
+make linux      # build the command line program for Linux
 make test       # automated tests, about half a minute
 make test-slow  # also the detection of a dead server, about 2 minutes
-make test-root  # real interface, routes and DNS of this Mac, asks for your password
+make test-root  # real interface, routes and DNS of this computer, asks for your password
 make fuzz       # random data for the parsers
 ```
 
@@ -520,6 +573,7 @@ and a root CA to `build/test-server`. Load them in the app and connect.
   different packet sizes, refused logins, forged and untrusted servers, reconnecting.
 - Logins with a key that stays in the Keychain, and the Keychain code itself with a temporary keychain.
 - Real network interface, routes, DNS and proxy on macOS, and the installation of the helper.
+- Real network interface, routes and DNS on Linux with `systemd-resolved`.
 - Routes of other networks and VPNs, which must survive a connection.
 - Updates and the install script with changed, unsigned and relabelled releases.
 
@@ -558,8 +612,10 @@ with a real RRAS and NPS server. Does something not work with yours? Please
 | `session.go` | PPP (LCP and IPCP), keep-alive, reconnect |
 | `eap.go`, `mschap.go` | EAP-TLS, PEAP version 0, MS-CHAPv2 |
 | `update.go`, `update_key.pub` | Updates from GitHub releases, public key |
+| `os.go` | Routes and lock, the same on both systems |
 | `os_darwin.go` | Interface, routes and DNS on macOS |
-| `os_linux.go` | Only so that the tests also run on Linux |
+| `os_linux.go` | Interface, routes and DNS on Linux |
+| `dns.go` | Different DNS servers per domain on Linux |
 | `server_test.go` | The practice server |
 
 </details>

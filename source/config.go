@@ -56,6 +56,11 @@ type Config struct {
 	Password    string   `json:"password,omitempty"`
 }
 
+// defaultConfig are the settings before anything is imported or changed.
+func defaultConfig() Config {
+	return Config{Method: MethodPEAPTLS, ClassRoute: true, RequireBinding: true}
+}
+
 var domainRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9])?)*$`)
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]{1,5})?$`)
 var proxyRe = regexp.MustCompile(`^[A-Za-z0-9.-]+:[0-9]{1,5}$`)

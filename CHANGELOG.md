@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Linux: connect from the command line, with routes, DNS servers per domain, short names and reconnecting. Internal
+  names need `systemd-resolved`.
+- `sstpconnect import` turns an Intune profile into settings for the command line.
+- The command line asks for the password if it is not in a variable, so it does not end up in the history.
+
+### Fixed
+
+- The command line cleans up when its terminal is closed.
+
 ## 0.5.1 (26.12.2026)
 
 ### Changed
